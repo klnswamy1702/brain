@@ -192,7 +192,6 @@ export function EndMyDayModal({
         position: "fixed",
         inset: 0,
         background: "rgba(0, 0, 0, 0.75)",
-        backdropFilter: "blur(4px)",
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
@@ -213,7 +212,7 @@ export function EndMyDayModal({
           maxHeight: "90vh",
           display: "flex",
           flexDirection: "column",
-          boxShadow: "0 20px 40px rgba(0, 0, 0, 0.5)",
+          boxShadow: "var(--shadow-lg)",
           overflow: "hidden",
         }}
       >
@@ -230,7 +229,6 @@ export function EndMyDayModal({
         >
           <div>
             <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-              <span style={{ fontSize: 22 }}>🌅</span>
               <h2 style={{ fontSize: 18, fontWeight: 700 }}>
                 End My Day — Research Session Review
               </h2>
@@ -255,12 +253,10 @@ export function EndMyDayModal({
                 style={{
                   fontSize: 12,
                   padding: "4px 10px",
-                  borderColor: "rgba(139, 92, 246, 0.4)",
-                  color: "#c084fc",
                 }}
                 title="Group tabs by topics into separate sessions"
               >
-                ✨ Auto-Cluster Topics
+                Auto-Cluster Topics
               </button>
             )}
             <button
@@ -270,7 +266,7 @@ export function EndMyDayModal({
                 padding: "4px 10px",
                 fontSize: 18,
                 lineHeight: 1,
-                borderRadius: "50%",
+                borderRadius: 9999,
               }}
               title="Cancel and close"
             >
@@ -294,7 +290,7 @@ export function EndMyDayModal({
               style={{
                 padding: "10px 14px",
                 borderRadius: "var(--radius)",
-                background: "rgba(239, 68, 68, 0.15)",
+                background: "var(--danger-subtle)",
                 color: "var(--danger-hover)",
                 fontSize: 13,
                 border: "1px solid var(--danger)",
@@ -306,7 +302,6 @@ export function EndMyDayModal({
 
           {!draft || tabs.length === 0 ? (
             <div style={{ textAlign: "center", padding: "40px 20px" }}>
-              <div style={{ fontSize: 40, marginBottom: 12 }}>🔍</div>
               <h3 style={{ fontSize: 16, fontWeight: 600, marginBottom: 8 }}>
                 No Captured Tabs Found
               </h3>
@@ -330,8 +325,8 @@ export function EndMyDayModal({
               {/* Stats Banner */}
               <div
                 style={{
-                  background: "rgba(99, 102, 241, 0.1)",
-                  border: "1px solid rgba(99, 102, 241, 0.25)",
+                  background: "var(--accent-subtle)",
+                  border: "1px solid var(--accent-subtle-border)",
                   borderRadius: "var(--radius)",
                   padding: "12px 16px",
                   display: "flex",
@@ -345,7 +340,7 @@ export function EndMyDayModal({
                       background: "var(--accent)",
                       color: "white",
                       padding: "2px 10px",
-                      borderRadius: 12,
+                      borderRadius: 9999,
                       fontSize: 13,
                       fontWeight: 600,
                     }}
@@ -527,7 +522,7 @@ export function EndMyDayModal({
                         background: "var(--bg-tertiary)",
                         border: "1px solid var(--border)",
                         padding: "4px 10px",
-                        borderRadius: 16,
+                        borderRadius: 9999,
                         fontSize: 12,
                         display: "flex",
                         alignItems: "center",
@@ -749,7 +744,7 @@ export function EndMyDayModal({
                     >
                       <span
                         style={{
-                          color: "#f59e0b",
+                          color: "var(--warning)",
                           fontWeight: 700,
                           marginTop: 1,
                           userSelect: "none",
@@ -856,13 +851,11 @@ export function EndMyDayModal({
               onClick={handleSave}
               disabled={isSaving || selectedUrls.size === 0}
               style={{
-                background: "linear-gradient(135deg, #f59e0b 0%, #d97706 100%)",
                 fontWeight: 600,
                 color: "white",
-                boxShadow: "0 2px 8px rgba(245, 158, 11, 0.3)",
               }}
             >
-              {isSaving ? "Saving..." : "💾 Save Session"}
+              {isSaving ? "Saving..." : "Save Session"}
             </button>
           </footer>
         )}

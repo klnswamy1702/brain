@@ -133,7 +133,6 @@ export function AutoClusterModal({
         position: "fixed",
         inset: 0,
         background: "rgba(0, 0, 0, 0.75)",
-        backdropFilter: "blur(4px)",
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
@@ -154,7 +153,7 @@ export function AutoClusterModal({
           maxHeight: "92vh",
           display: "flex",
           flexDirection: "column",
-          boxShadow: "0 20px 40px rgba(0, 0, 0, 0.5)",
+          boxShadow: "var(--shadow-lg)",
           overflow: "hidden",
         }}
       >
@@ -171,7 +170,6 @@ export function AutoClusterModal({
         >
           <div>
             <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-              <span style={{ fontSize: 22 }}>✨</span>
               <h2 style={{ fontSize: 18, fontWeight: 700 }}>
                 Auto-Cluster Research by Topic
               </h2>
@@ -196,7 +194,7 @@ export function AutoClusterModal({
               style={{ fontSize: 12, padding: "4px 10px" }}
               title="Switch to single session mode"
             >
-              📦 Single Session Mode
+              Single Session Mode
             </button>
             <button
               onClick={onClose}
@@ -205,7 +203,7 @@ export function AutoClusterModal({
                 padding: "4px 10px",
                 fontSize: 18,
                 lineHeight: 1,
-                borderRadius: "50%",
+                borderRadius: 9999,
               }}
               title="Close modal"
             >
@@ -229,7 +227,7 @@ export function AutoClusterModal({
               style={{
                 padding: "10px 14px",
                 borderRadius: "var(--radius)",
-                background: "rgba(239, 68, 68, 0.15)",
+                background: "var(--danger-subtle)",
                 color: "var(--danger-hover)",
                 fontSize: 13,
                 border: "1px solid var(--danger)",
@@ -241,7 +239,6 @@ export function AutoClusterModal({
 
           {clusters.length === 0 ? (
             <div style={{ textAlign: "center", padding: "40px 20px" }}>
-              <div style={{ fontSize: 40, marginBottom: 12 }}>🔍</div>
               <h3 style={{ fontSize: 16, fontWeight: 600, marginBottom: 8 }}>
                 No Tabs Found to Cluster
               </h3>
@@ -264,8 +261,8 @@ export function AutoClusterModal({
               {/* Summary Banner */}
               <div
                 style={{
-                  background: "rgba(139, 92, 246, 0.12)",
-                  border: "1px solid rgba(139, 92, 246, 0.3)",
+                  background: "var(--accent-subtle)",
+                  border: "1px solid var(--accent-subtle-border)",
                   borderRadius: "var(--radius)",
                   padding: "12px 18px",
                   display: "flex",
@@ -279,7 +276,7 @@ export function AutoClusterModal({
                       background: "var(--accent)",
                       color: "white",
                       padding: "2px 10px",
-                      borderRadius: 12,
+                      borderRadius: 9999,
                       fontSize: 12,
                       fontWeight: 600,
                     }}
@@ -349,10 +346,10 @@ export function AutoClusterModal({
                           </span>
                           <span
                             style={{
-                              background: "rgba(99, 102, 241, 0.2)",
+                              background: "var(--accent-subtle)",
                               color: "var(--accent-hover)",
                               padding: "2px 8px",
-                              borderRadius: 10,
+                              borderRadius: 9999,
                               fontSize: 11,
                               fontWeight: 600,
                             }}
@@ -417,7 +414,7 @@ export function AutoClusterModal({
                                   color: "var(--text-secondary)",
                                   fontSize: 11,
                                   padding: "2px 8px",
-                                  borderRadius: 12,
+                                  borderRadius: 9999,
                                 }}
                               >
                                 {t}
@@ -556,7 +553,7 @@ export function AutoClusterModal({
               onClick={onSwitchToSingleSession}
               style={{ fontSize: 13 }}
             >
-              📦 Combine into 1 Session
+              Combine into 1 Session
             </button>
 
             <div style={{ display: "flex", gap: 10 }}>
@@ -574,16 +571,13 @@ export function AutoClusterModal({
                 onClick={handleSaveAllClusters}
                 disabled={isSaving}
                 style={{
-                  background:
-                    "linear-gradient(135deg, #8b5cf6 0%, #6366f1 100%)",
                   fontWeight: 600,
                   color: "white",
-                  boxShadow: "0 2px 10px rgba(139, 92, 246, 0.35)",
                 }}
               >
                 {isSaving
                   ? "Saving Sessions..."
-                  : `✨ Save as ${clusters.length} Separate Sessions`}
+                  : `Save as ${clusters.length} Separate Sessions`}
               </button>
             </div>
           </footer>

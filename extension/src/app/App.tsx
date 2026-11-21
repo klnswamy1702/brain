@@ -416,7 +416,7 @@ export function App() {
         }}
       >
         <div>
-          <h1 style={{ fontSize: 24, fontWeight: 700 }}>🧠 Research Brain</h1>
+          <h1 style={{ fontSize: 24, fontWeight: 700 }}>Research Brain</h1>
           <p
             style={{
               fontSize: 13,
@@ -437,13 +437,11 @@ export function App() {
               padding: "9px 16px",
               fontSize: 13,
               fontWeight: 600,
-              background: "linear-gradient(135deg, #8b5cf6 0%, #6366f1 100%)",
               color: "white",
-              boxShadow: "0 2px 10px rgba(139, 92, 246, 0.3)",
             }}
             title="Group tabs by topic and create separate sessions in one click"
           >
-            ✨ Auto-Cluster by Topic
+            Auto-Cluster by Topic
           </button>
           <button
             className="btn-primary"
@@ -452,12 +450,10 @@ export function App() {
               padding: "9px 16px",
               fontSize: 13,
               fontWeight: 600,
-              background: "linear-gradient(135deg, #f59e0b 0%, #d97706 100%)",
               color: "white",
-              boxShadow: "0 2px 10px rgba(245, 158, 11, 0.25)",
             }}
           >
-            🌅 End My Day
+            End My Day
           </button>
           <button
             className="btn-primary"
@@ -465,7 +461,7 @@ export function App() {
             disabled={isCapturing}
             style={{ padding: "9px 16px", fontSize: 13, fontWeight: 600 }}
           >
-            {isCapturing ? "Capturing..." : "📥 Capture & Close"}
+            {isCapturing ? "Capturing..." : "Capture & Close"}
           </button>
           <button
             className="btn-ghost"
@@ -484,15 +480,15 @@ export function App() {
           style={{
             padding: "12px 16px",
             borderRadius: "var(--radius)",
-            background: "rgba(34, 197, 94, 0.12)",
-            color: "#22c55e",
+            background: "var(--success-subtle)",
+            color: "var(--success)",
             fontSize: 14,
             fontWeight: 500,
             marginBottom: 24,
             display: "flex",
             justifyContent: "space-between",
             alignItems: "center",
-            border: "1px solid rgba(34, 197, 94, 0.3)",
+            border: "1px solid var(--success-border)",
           }}
         >
           <span>{saveConfirmation}</span>
@@ -519,9 +515,9 @@ export function App() {
             padding: "10px 16px",
             borderRadius: "var(--radius)",
             background: captureResult.startsWith("✓")
-              ? "rgba(34, 197, 94, 0.1)"
-              : "rgba(239, 68, 68, 0.1)",
-            color: captureResult.startsWith("✓") ? "#22c55e" : "var(--danger)",
+              ? "var(--success-subtle)"
+              : "var(--danger-subtle)",
+            color: captureResult.startsWith("✓") ? "var(--success)" : "var(--danger)",
             fontSize: 13,
             marginBottom: 24,
             display: "flex",
@@ -550,9 +546,8 @@ export function App() {
       {totalCapturedTabsCount > 0 && (
         <div
           style={{
-            background:
-              "linear-gradient(135deg, rgba(245, 158, 11, 0.1) 0%, rgba(99, 102, 241, 0.08) 100%)",
-            border: "1px solid rgba(245, 158, 11, 0.3)",
+            background: "var(--bg-secondary)",
+            border: "1px solid var(--border)",
             borderRadius: "var(--radius)",
             padding: "14px 20px",
             marginBottom: 32,
@@ -566,13 +561,13 @@ export function App() {
               style={{
                 fontSize: 14,
                 fontWeight: 600,
-                color: "#fbbf24",
+                color: "var(--text-primary)",
                 display: "flex",
                 alignItems: "center",
                 gap: 6,
               }}
             >
-              <span>🌅</span> Ready to structure your day's research?
+              Ready to structure your day's research?
             </div>
             <div
               style={{
@@ -594,12 +589,10 @@ export function App() {
                 padding: "8px 14px",
                 fontSize: 12,
                 fontWeight: 600,
-                background: "linear-gradient(135deg, #8b5cf6 0%, #6366f1 100%)",
                 color: "white",
-                boxShadow: "0 2px 8px rgba(139, 92, 246, 0.3)",
               }}
             >
-              ✨ Auto-Cluster by Topic
+              Auto-Cluster by Topic
             </button>
             <button
               className="btn-ghost"
@@ -610,7 +603,7 @@ export function App() {
                 fontWeight: 600,
               }}
             >
-              🌅 Single Session
+              Single Session
             </button>
           </div>
         </div>
@@ -723,7 +716,7 @@ export function App() {
                                 background: "var(--accent)",
                                 color: "white",
                                 padding: "1px 8px",
-                                borderRadius: 10,
+                                borderRadius: 9999,
                                 fontSize: 11,
                                 fontWeight: 500,
                               }}
@@ -946,7 +939,7 @@ export function App() {
               No saved research sessions yet
             </p>
             <p style={{ fontSize: 13 }}>
-              Capture tabs during your work and click "🌅 End My Day" to
+              Capture tabs during your work and click "End My Day" to
               generate structured session notebooks.
             </p>
           </div>
@@ -1044,10 +1037,10 @@ export function App() {
                             {tabCount > 0 && (
                               <span
                                 style={{
-                                  background: "rgba(99, 102, 241, 0.2)",
+                                  background: "var(--accent-subtle)",
                                   color: "var(--accent-hover)",
                                   padding: "2px 8px",
-                                  borderRadius: 10,
+                                  borderRadius: 9999,
                                   fontSize: 11,
                                   fontWeight: 600,
                                 }}
@@ -1076,7 +1069,7 @@ export function App() {
                                     color: "var(--text-secondary)",
                                     fontSize: 11,
                                     padding: "2px 8px",
-                                    borderRadius: 12,
+                                    borderRadius: 9999,
                                   }}
                                 >
                                   {t}
@@ -1133,7 +1126,7 @@ export function App() {
                         }}
                         title="Open full research notebook"
                       >
-                        📖 Open Notebook
+                        Open Notebook
                       </button>
                       <button
                         className="btn-ghost"

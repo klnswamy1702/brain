@@ -46,7 +46,7 @@ export function Popup() {
   return (
     <div style={{ width: 340, padding: 16, display: "flex", flexDirection: "column", gap: 12 }}>
       <header style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-        <h1 style={{ fontSize: 18, fontWeight: 600 }}>🧠 Research Brain</h1>
+        <h1 style={{ fontSize: 18, fontWeight: 600 }}>Research Brain</h1>
         <button
           className="btn-ghost"
           onClick={() => openAppPage()}
@@ -63,7 +63,7 @@ export function Popup() {
         disabled={isCapturing}
         style={{ width: "100%", padding: "10px 16px", fontSize: 14, fontWeight: 600 }}
       >
-        {isCapturing ? "Capturing..." : "📥 Capture & Close All Tabs"}
+        {isCapturing ? "Capturing..." : "Capture & Close All Tabs"}
       </button>
 
       {/* Secondary: Capture without closing */}
@@ -81,8 +81,8 @@ export function Popup() {
         <div style={{
           padding: "8px 12px",
           borderRadius: "var(--radius)",
-          background: captureResult.startsWith("✓") ? "rgba(34, 197, 94, 0.1)" : "rgba(239, 68, 68, 0.1)",
-          color: captureResult.startsWith("✓") ? "#22c55e" : "var(--danger)",
+          background: captureResult.startsWith("✓") ? "var(--success-subtle)" : "var(--danger-subtle)",
+          color: captureResult.startsWith("✓") ? "var(--success)" : "var(--danger)",
           fontSize: 13,
           textAlign: "center",
         }}>
@@ -128,12 +128,9 @@ export function Popup() {
           width: "100%",
           padding: "10px 16px",
           fontWeight: 600,
-          background: "linear-gradient(135deg, #8b5cf6 0%, #6366f1 100%)",
-          color: "white",
-          boxShadow: "0 2px 8px rgba(139, 92, 246, 0.3)",
         }}
       >
-        ✨ Auto-Cluster Tabs by Topic
+        Auto-Cluster Tabs by Topic
       </button>
 
       {/* End My Day (Single Combined Session) */}
@@ -146,7 +143,7 @@ export function Popup() {
           fontSize: 13,
         }}
       >
-        🌅 End My Day (Single Session)
+        End My Day (Single Session)
       </button>
 
       <footer style={{ textAlign: "center", fontSize: 11, color: "var(--text-muted)" }}>

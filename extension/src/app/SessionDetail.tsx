@@ -181,12 +181,10 @@ export function SessionDetail({
               padding: "7px 14px",
               fontSize: 13,
               fontWeight: 600,
-              background: "linear-gradient(135deg, #6366f1 0%, #4f46e5 100%)",
               color: "white",
-              boxShadow: "0 2px 8px rgba(99, 102, 241, 0.3)",
             }}
           >
-            {isContinuing ? "Reopening tabs..." : "🚀 Continue Research"}
+            {isContinuing ? "Reopening tabs..." : "Continue Research"}
           </button>
           <button
             className="btn-ghost"
@@ -196,10 +194,10 @@ export function SessionDetail({
               padding: "7px 14px",
               fontSize: 13,
               color: "var(--danger)",
-              borderColor: "rgba(239, 68, 68, 0.3)",
+              borderColor: "var(--danger-border)",
             }}
           >
-            {isDeleting ? "Deleting..." : "🗑 Delete Session"}
+            {isDeleting ? "Deleting..." : "Delete Session"}
           </button>
         </div>
       </nav>
@@ -211,16 +209,16 @@ export function SessionDetail({
             padding: "10px 16px",
             borderRadius: "var(--radius)",
             background: feedback.startsWith("✓")
-              ? "rgba(34, 197, 94, 0.12)"
-              : "rgba(239, 68, 68, 0.12)",
-            color: feedback.startsWith("✓") ? "#22c55e" : "var(--danger)",
+              ? "var(--success-subtle)"
+              : "var(--danger-subtle)",
+            color: feedback.startsWith("✓") ? "var(--success)" : "var(--danger)",
             fontSize: 13,
             fontWeight: 500,
             marginBottom: 20,
             display: "flex",
             justifyContent: "space-between",
             alignItems: "center",
-            border: `1px solid ${feedback.startsWith("✓") ? "rgba(34, 197, 94, 0.3)" : "var(--danger)"}`,
+            border: `1px solid ${feedback.startsWith("✓") ? "var(--success-border)" : "var(--danger)"}`,
           }}
         >
           <span>{feedback}</span>
@@ -294,7 +292,7 @@ export function SessionDetail({
                   style={{ padding: "2px 8px", fontSize: 11 }}
                   title="Rename session"
                 >
-                  ✎ Edit Title
+                  Edit Title
                 </button>
               </div>
             )}
@@ -311,16 +309,16 @@ export function SessionDetail({
                 color: "var(--text-secondary)",
               }}
             >
-              <span>📅 Created {formatDateTime(session.createdAt)}</span>
+              <span>Created {formatDateTime(session.createdAt)}</span>
               {session.endedAt && session.endedAt !== session.createdAt && (
                 <span>• Ended {formatDateTime(session.endedAt)}</span>
               )}
               <span
                 style={{
-                  background: "rgba(99, 102, 241, 0.15)",
+                  background: "var(--accent-subtle)",
                   color: "var(--accent-hover)",
                   padding: "2px 8px",
-                  borderRadius: 10,
+                  borderRadius: 9999,
                   fontWeight: 600,
                 }}
               >
@@ -339,12 +337,12 @@ export function SessionDetail({
                       border: "1px solid var(--border)",
                       color: "var(--text-primary)",
                       padding: "3px 10px",
-                      borderRadius: 14,
+                      borderRadius: 9999,
                       fontSize: 12,
                       fontWeight: 500,
                     }}
                   >
-                    🏷️ {topic}
+                    {topic}
                   </span>
                 ))}
               </div>
@@ -373,7 +371,6 @@ export function SessionDetail({
             }}
           >
             <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <span style={{ fontSize: 16 }}>🎯</span>
               <h2 style={sectionHeaderStyle}>Research Objective</h2>
               <span style={fidelityBadgeStyle}>Derived from Scope</span>
             </div>
@@ -383,7 +380,7 @@ export function SessionDetail({
                 onClick={() => setIsEditingObjective(true)}
                 style={{ padding: "2px 8px", fontSize: 11 }}
               >
-                ✎ Edit
+                Edit
               </button>
             )}
           </div>
@@ -394,7 +391,7 @@ export function SessionDetail({
                 value={objective}
                 onChange={(e) => setObjective(e.target.value)}
                 rows={3}
-                style={textareaStyle}
+                style={{ width: "100%", resize: "vertical" }}
               />
               <div style={{ display: "flex", gap: 8 }}>
                 <button
@@ -444,7 +441,6 @@ export function SessionDetail({
             }}
           >
             <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <span style={{ fontSize: 16 }}>📝</span>
               <h2 style={sectionHeaderStyle}>Executive Summary</h2>
               <span style={fidelityBadgeStyle}>Synthesized Interpretation</span>
             </div>
@@ -454,7 +450,7 @@ export function SessionDetail({
                 onClick={() => setIsEditingSummary(true)}
                 style={{ padding: "2px 8px", fontSize: 11 }}
               >
-                ✎ Edit
+                Edit
               </button>
             )}
           </div>
@@ -465,7 +461,7 @@ export function SessionDetail({
                 value={summary}
                 onChange={(e) => setSummary(e.target.value)}
                 rows={4}
-                style={textareaStyle}
+                style={{ width: "100%", resize: "vertical" }}
               />
               <div style={{ display: "flex", gap: 8 }}>
                 <button
@@ -518,7 +514,6 @@ export function SessionDetail({
             }}
           >
             <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 12 }}>
-              <span style={{ fontSize: 16 }}>💡</span>
               <h2 style={sectionHeaderStyle}>What Was Learned</h2>
             </div>
 
@@ -532,7 +527,7 @@ export function SessionDetail({
                     gap: 8,
                     background: "var(--bg-primary)",
                     padding: "8px 10px",
-                    borderRadius: 6,
+                    borderRadius: 4,
                     border: "1px solid var(--border)",
                     fontSize: 13,
                     lineHeight: 1.45,
@@ -610,7 +605,6 @@ export function SessionDetail({
             }}
           >
             <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 12 }}>
-              <span style={{ fontSize: 16 }}>❓</span>
               <h2 style={sectionHeaderStyle}>What Remains Unresolved</h2>
             </div>
 
@@ -624,13 +618,13 @@ export function SessionDetail({
                     gap: 8,
                     background: "var(--bg-primary)",
                     padding: "8px 10px",
-                    borderRadius: 6,
+                    borderRadius: 4,
                     border: "1px solid var(--border)",
                     fontSize: 13,
                     lineHeight: 1.45,
                   }}
                 >
-                  <span style={{ color: "#f59e0b", fontWeight: 700, marginTop: 1 }}>?</span>
+                  <span style={{ color: "var(--warning)", fontWeight: 700, marginTop: 1 }}>?</span>
                   <span style={{ flex: 1 }}>{item}</span>
                   <button
                     onClick={() => {
@@ -702,7 +696,6 @@ export function SessionDetail({
             }}
           >
             <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 10 }}>
-              <span style={{ fontSize: 16 }}>📊</span>
               <h2 style={sectionHeaderStyle}>Key Insights & Observations</h2>
               <span style={fidelityBadgeStyle}>Analytical Synthesis</span>
             </div>
@@ -729,8 +722,8 @@ export function SessionDetail({
         {/* 6. Where Research Stopped */}
         <section
           style={{
-            background: "rgba(99, 102, 241, 0.06)",
-            border: "1px solid rgba(99, 102, 241, 0.2)",
+            background: "var(--bg-secondary)",
+            border: "1px solid var(--border)",
             borderRadius: "var(--radius)",
             padding: "16px 20px",
             display: "flex",
@@ -741,8 +734,7 @@ export function SessionDetail({
         >
           <div>
             <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 4 }}>
-              <span style={{ fontSize: 16 }}>🛑</span>
-              <h3 style={{ fontSize: 13, fontWeight: 600, color: "var(--accent-hover)", textTransform: "uppercase" }}>
+              <h3 style={{ fontSize: 13, fontWeight: 600, color: "var(--text-secondary)", textTransform: "uppercase" }}>
                 Where Research Stopped
               </h3>
             </div>
@@ -785,7 +777,6 @@ export function SessionDetail({
           }}
         >
           <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-            <span style={{ fontSize: 18 }}>📚</span>
             <h2 style={{ fontSize: 16, fontWeight: 700 }}>
               Captured Sources ({sources.length})
             </h2>
@@ -905,7 +896,7 @@ export function SessionDetail({
                       color: "var(--text-secondary)",
                       fontSize: 11,
                       padding: "2px 8px",
-                      borderRadius: 10,
+                      borderRadius: 9999,
                       flexShrink: 0,
                     }}
                   >
@@ -950,17 +941,4 @@ const fidelityBadgeStyle: React.CSSProperties = {
   padding: "1px 6px",
   borderRadius: 8,
   fontWeight: 500,
-};
-
-const textareaStyle: React.CSSProperties = {
-  width: "100%",
-  background: "var(--bg-primary)",
-  border: "1px solid var(--border)",
-  borderRadius: "var(--radius)",
-  padding: "8px 12px",
-  color: "var(--text-primary)",
-  fontSize: 13,
-  lineHeight: 1.5,
-  fontFamily: "inherit",
-  resize: "vertical",
 };

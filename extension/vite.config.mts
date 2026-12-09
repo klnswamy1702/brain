@@ -15,6 +15,7 @@ export default defineConfig({
     rollupOptions: {
       input: {
         popup: resolve(root, "src/popup.html"),
+        sidepanel: resolve(root, "src/sidepanel.html"),
         app: resolve(root, "src/app.html"),
         "service-worker": resolve(root, "src/background/service-worker.ts"),
       },

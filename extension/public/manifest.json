@@ -1,12 +1,15 @@
 {
   "manifest_version": 3,
   "name": "Research Brain",
-  "version": "0.2.0",
-  "description": "Your second brain for research — capture, close, and restore tabs like OneTab with intelligence",
-  "permissions": ["storage", "tabs", "tabGroups"],
+  "version": "0.3.0",
+  "description": "Your second brain for research - capture tabs, decisions, notes, learnings, reminders, and query your knowledge base",
+  "permissions": ["storage", "tabs", "tabGroups", "sidePanel", "alarms", "notifications"],
   "action": {
     "default_popup": "popup.html",
     "default_title": "Research Brain"
+  },
+  "side_panel": {
+    "default_path": "sidepanel.html"
   },
   "background": {
     "service_worker": "service-worker.js",

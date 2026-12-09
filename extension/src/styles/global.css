@@ -20,7 +20,7 @@
   --accent: #3b82f6;
   --accent-hover: #60a5fa;
   --accent-subtle: rgba(59, 130, 246, 0.1);
-  --accent-subtle-border: rgba(59, 130, 246, 0.2);
+  --accent-subtle-border: rgba(59, 130, 246, 0.25);
 
   /* ── Semantic Colors (muted, not neon) ── */
   --success: #22c55e;
@@ -47,6 +47,7 @@
 
   /* ── Typography ── */
   --font: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  color-scheme: dark;
 }
 
 html, body, #root {
@@ -69,7 +70,7 @@ button {
   padding: 8px 16px;
   font-size: 14px;
   font-weight: 500;
-  transition: background 150ms ease, border-color 150ms ease;
+  transition: background 150ms ease, border-color 150ms ease, color 150ms ease;
 }
 
 .btn-primary {
@@ -101,10 +102,27 @@ button {
   background: var(--bg-tertiary);
   color: var(--text-primary);
 }
+.btn-ghost:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
 
-/* ── Inputs ── */
+.btn-sm {
+  padding: 4px 10px;
+  font-size: 12px;
+}
+
+.btn-xs {
+  padding: 2px 8px;
+  font-size: 11px;
+}
+
+/* ── Inputs & Selects ── */
 input[type="text"],
-input[type="search"] {
+input[type="search"],
+input[type="password"],
+input[type="datetime-local"],
+select {
   font-family: inherit;
   background: var(--bg-secondary);
   border: 1px solid var(--border);
@@ -118,7 +136,10 @@ input[type="search"] {
 }
 
 input[type="text"]:focus,
-input[type="search"]:focus {
+input[type="search"]:focus,
+input[type="password"]:focus,
+input[type="datetime-local"]:focus,
+select:focus {
   border-color: var(--accent);
 }
 
@@ -144,4 +165,88 @@ textarea {
 
 textarea:focus {
   border-color: var(--accent);
+}
+
+/* ── Badges & Status Pills ── */
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: var(--radius-full);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.badge-neutral {
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
+}
+
+.badge-accent {
+  background: var(--accent-subtle);
+  border: 1px solid var(--accent-subtle-border);
+  color: var(--accent-hover);
+}
+
+.badge-success {
+  background: var(--success-subtle);
+  border: 1px solid var(--success-border);
+  color: var(--success);
+}
+
+.badge-warning {
+  background: var(--warning-subtle);
+  border: 1px solid var(--warning-border);
+  color: var(--warning);
+}
+
+.badge-danger {
+  background: var(--danger-subtle);
+  border: 1px solid var(--danger-border);
+  color: var(--danger-hover);
+}
+
+/* ── Auto-Capture Toggle Pill ── */
+.toggle-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: var(--radius-full);
+  font-size: 12px;
+  font-weight: 600;
+  border: 1px solid var(--border);
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+}
+
+.toggle-pill:hover {
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+}
+
+.toggle-pill.active {
+  background: var(--accent-subtle);
+  border-color: var(--accent-subtle-border);
+  color: var(--accent-hover);
+}
+
+.status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: var(--radius-full);
+  background: var(--text-muted);
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.status-dot.active {
+  background: var(--success);
+}
+
+.status-dot.warning {
+  background: var(--warning);
 }

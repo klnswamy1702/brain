@@ -1,5 +1,6 @@
 import type {
   CapturedTab,
+  CaptureEntry,
   TabInfo,
   ResearchSource,
   SessionDraft,
@@ -501,10 +502,12 @@ export function deriveResearchState(session: Partial<Session>): ResearchState {
 }
 
 /**
- * Main entry point: generate a structured research session draft from a list of tabs.
+ * Main entry point: generate a structured research session draft from a list of tabs
+ * and optional group-level capture entries.
  */
 export function generateResearchSessionDraft(
   tabs: (CapturedTab | TabInfo)[],
+  groupEntries: CaptureEntry[] = [],
 ): SessionDraft {
   const sources: ResearchSource[] = tabs.map((t) => ({
     title: t.title || "Untitled Tab",
@@ -512,15 +515,41 @@ export function generateResearchSessionDraft(
     favIconUrl: "favIconUrl" in t ? t.favIconUrl : undefined,
     domain: getCleanDomain(t.url),
     capturedAt: "capturedAt" in t ? t.capturedAt : Date.now(),
+    entries: "entries" in t && t.entries ? [...t.entries] : undefined,
   }));
+
+  const tabEntries: CaptureEntry[] = [];
+  for (const src of sources) {
+    if (src.entries && src.entries.length > 0) {
+      tabEntries.push(...src.entries);
+    }
+  }
+
+  const allEntries: CaptureEntry[] = [...groupEntries, ...tabEntries];
+  const decisions = allEntries
+    .filter((e) => e.kind === "decision")
+    .map((e) => e.text);
+  const notes = allEntries
+    .filter((e) => e.kind === "note")
+    .map((e) => e.text);
+  const capturedLearnings = allEntries
+    .filter((e) => e.kind === "learning")
+    .map((e) => e.text);
+  const capturedBlockers = allEntries
+    .filter((e) => e.kind === "blocker")
+    .map((e) => (e.resolved ? `[Resolved] ${e.text}` : e.text));
 
   const topics = extractTopics(sources);
   const title = generateSessionTitle(topics, sources);
   const objective = generateObjective(topics, sources);
   const summary = generateSummary(sources, topics);
-  const keyLearnings = generateKeyLearnings(sources, topics);
+  const keyLearnings = Array.from(
+    new Set([...capturedLearnings, ...generateKeyLearnings(sources, topics)]),
+  );
   const insights = generateInsights(sources, topics);
-  const openQuestions = generateOpenQuestions(sources, topics);
+  const openQuestions = Array.from(
+    new Set([...capturedBlockers, ...generateOpenQuestions(sources, topics)]),
+  );
   const stoppingPoint = generateStoppingPoint(sources);
 
   return {
@@ -532,6 +561,9 @@ export function generateResearchSessionDraft(
     keyLearnings,
     insights,
     openQuestions,
+    decisions,
+    notes,
+    entries: allEntries,
     objective,
     stoppingPoint,
   };

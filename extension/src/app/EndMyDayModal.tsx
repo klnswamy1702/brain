@@ -1,6 +1,7 @@
 import { useState, useEffect } from "react";
 import type {
   CapturedTab,
+  CaptureEntry,
   TabInfo,
   Session,
   SessionDraft,
@@ -12,6 +13,7 @@ interface EndMyDayModalProps {
   isOpen: boolean;
   onClose: () => void;
   tabs: (CapturedTab | TabInfo)[];
+  groupEntries?: CaptureEntry[];
   hasTabGroups: boolean;
   onSave: (session: Session, clearGroups: boolean) => Promise<void>;
   onSwitchToAutoCluster?: () => void;
@@ -21,6 +23,7 @@ export function EndMyDayModal({
   isOpen,
   onClose,
   tabs,
+  groupEntries = [],
   hasTabGroups,
   onSave,
   onSwitchToAutoCluster,
@@ -49,7 +52,7 @@ export function EndMyDayModal({
       return;
     }
 
-    const generated = generateResearchSessionDraft(tabs);
+    const generated = generateResearchSessionDraft(tabs, groupEntries);
     setDraft(generated);
     setTitle(generated.title);
     setTopics(generated.topics);
@@ -59,7 +62,7 @@ export function EndMyDayModal({
     setSelectedUrls(new Set(generated.sources.map((s) => s.url)));
     setClearTabGroups(hasTabGroups);
     setError(null);
-  }, [isOpen, tabs, hasTabGroups]);
+  }, [isOpen, tabs, groupEntries, hasTabGroups]);
 
   if (!isOpen) return null;
 
@@ -148,6 +151,9 @@ export function EndMyDayModal({
       keyLearnings,
       insights: draft.insights,
       openQuestions,
+      decisions: draft.decisions,
+      notes: draft.notes,
+      entries: draft.entries,
       objective: draft.objective,
       stoppingPoint: draft.stoppingPoint,
       researchState: {

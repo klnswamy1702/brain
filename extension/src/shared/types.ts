@@ -1,4 +1,18 @@
-/** A single captured tab with full metadata. */
+/** Category of a captured research annotation. */
+export type CaptureEntryKind = "decision" | "note" | "learning" | "blocker";
+
+/** A decision, note, key learning, or blocker/follow-up attached to a tab, group, or session. */
+export interface CaptureEntry {
+  id: string;
+  kind: CaptureEntryKind;
+  text: string;
+  createdAt: number;
+  updatedAt?: number;
+  /** Used for blocker / follow-up items. */
+  resolved?: boolean;
+}
+
+/** A single captured tab with full metadata and optional annotations. */
 export interface CapturedTab {
   /** Original Chrome tab ID at capture time (informational only). */
   chromeTabId: number;
@@ -8,6 +22,8 @@ export interface CapturedTab {
   windowId: number;
   groupId: number;
   capturedAt: number;
+  /** Decisions, notes, learnings, and blockers attached to this tab. */
+  entries?: CaptureEntry[];
 }
 
 /** Legacy slim tab reference (kept for backward compat with existing sessions). */
@@ -16,7 +32,7 @@ export interface TabInfo {
   title: string;
 }
 
-/** A group of tabs captured together in one action. */
+/** A group of tabs captured together in one action or via auto-capture. */
 export interface TabGroup {
   id: string;
   title: string;
@@ -24,6 +40,12 @@ export interface TabGroup {
   tabs: CapturedTab[];
   /** True if all tabs in this group were closed after capture. */
   closedOnCapture: boolean;
+  /** True if maintained by continuous daily auto-capture. */
+  isAutoCaptured?: boolean;
+  /** Local date key (YYYY-MM-DD) for daily rolling auto-capture groups. */
+  autoCaptureDate?: string;
+  /** Group-level decisions, notes, learnings, and blockers/follow-ups. */
+  entries?: CaptureEntry[];
 }
 
 /** A source/tab reference in a saved Research Session. */
@@ -33,6 +55,8 @@ export interface ResearchSource {
   favIconUrl?: string;
   domain?: string;
   capturedAt?: number;
+  /** Annotations carried forward from the captured tab. */
+  entries?: CaptureEntry[];
 }
 
 /** Structured research state (Feature 4: Session Detail & Research State). */
@@ -62,6 +86,9 @@ export interface Session {
   keyLearnings?: string[];
   insights?: string[];
   openQuestions?: string[];
+  decisions?: string[];
+  notes?: string[];
+  entries?: CaptureEntry[];
   objective?: string;
   stoppingPoint?: string;
   researchState?: ResearchState;
@@ -81,6 +108,9 @@ export interface SessionDraft {
   keyLearnings: string[];
   insights: string[];
   openQuestions: string[];
+  decisions: string[];
+  notes: string[];
+  entries: CaptureEntry[];
   objective: string;
   stoppingPoint: string;
 }
@@ -94,6 +124,25 @@ export interface TopicCluster {
   draft: SessionDraft;
 }
 
+export type ReminderTargetType = "tab" | "group" | "session";
+export type ReminderStatus = "scheduled" | "due" | "completed" | "dismissed";
+
+/** Scheduled reminder to resume research on a single tab, tab group, or session. */
+export interface ResearchReminder {
+  id: string;
+  targetType: ReminderTargetType;
+  targetId: string;
+  groupId?: string;
+  sessionId?: string;
+  tabUrl?: string;
+  title: string;
+  note: string;
+  scheduledFor: number;
+  createdAt: number;
+  status: ReminderStatus;
+  firedAt?: number;
+}
+
 /** Shape of the data persisted in chrome.storage.local. */
 export interface StorageSchema {
   sessions: Session[];
@@ -101,21 +150,37 @@ export interface StorageSchema {
   geminiApiKey: string | null;
   /** Captured tab groups (OneTab-style lists). */
   tabGroups: TabGroup[];
+  /** Continuous browsing auto-capture toggle. */
+  autoCaptureEnabled: boolean;
+  /** Hostnames/domains excluded from auto-capture. */
+  excludedDomains: string[];
+  /** Scheduled research reminders. */
+  reminders: ResearchReminder[];
 }
 
-/** Messages exchanged between popup/app and the service worker. */
+/** Messages exchanged between popup/sidepanel/app and the service worker. */
 export type MessageAction =
   | "GET_STATUS"
   | "END_DAY"
   | "CAPTURE_TABS"
   | "RESTORE_TAB"
   | "RESTORE_ALL"
-  | "DELETE_TAB_GROUP";
+  | "DELETE_TAB_GROUP"
+  | "SET_AUTO_CAPTURE"
+  | "LOG_ACTIVE_TAB"
+  | "SYNC_REMINDERS"
+  | "SNOOZE_REMINDER"
+  | "RESUME_REMINDER";
 
 export interface ExtensionMessage {
   action: MessageAction;
-  /** Payload varies by action. */
-  payload?: CapturePayload | RestoreTabPayload | RestoreAllPayload | DeleteGroupPayload;
+  payload?:
+    | CapturePayload
+    | RestoreTabPayload
+    | RestoreAllPayload
+    | DeleteGroupPayload
+    | SetAutoCapturePayload
+    | ReminderActionPayload;
 }
 
 export interface CapturePayload {
@@ -139,10 +204,23 @@ export interface DeleteGroupPayload {
   groupId: string;
 }
 
+export interface SetAutoCapturePayload {
+  enabled: boolean;
+}
+
+export interface ReminderActionPayload {
+  reminderId: string;
+  delayMinutes?: number;
+}
+
 export interface StatusResponse {
   currentSessionId: string | null;
   sessionCount: number;
   tabGroupCount: number;
+  autoCaptureEnabled: boolean;
+  dueReminderCount: number;
+  scheduledReminderCount: number;
+  todayAutoCapturedCount: number;
 }
 
 export interface CaptureResponse {

@@ -96,6 +96,9 @@ export function AutoClusterModal({
         keyLearnings: c.draft.keyLearnings,
         insights: c.draft.insights,
         openQuestions: c.draft.openQuestions,
+        decisions: c.draft.decisions,
+        notes: c.draft.notes,
+        entries: c.draft.entries,
         objective: c.draft.objective,
         stoppingPoint: c.draft.stoppingPoint,
         researchState: {

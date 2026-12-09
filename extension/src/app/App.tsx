@@ -1,18 +1,40 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import type {
   Session,
   TabGroup,
   CapturedTab,
+  CaptureEntry,
+  CaptureEntryKind,
+  ResearchReminder,
   TabInfo,
   CaptureResponse,
   RestoreResponse,
 } from "../shared/types";
-import { storage } from "../shared/storage";
-import { captureCurrentTabs, openTab } from "../shared/tabs";
+import { storage, subscribeStorageChanges } from "../shared/storage";
+import { captureCurrentTabs } from "../shared/tabs";
+import {
+  addEntryToGroup,
+  addEntryToTab,
+  countEntriesByKind,
+  deleteGroupEntry,
+  deleteTabEntry,
+  toggleGroupEntryResolved,
+  toggleTabEntryResolved,
+} from "../shared/capture";
+import {
+  resumeReminder,
+  snoozeReminder,
+  updateReminderStatus,
+} from "../shared/reminders";
+import type { IntelligenceCitation } from "../shared/intelligence";
+import { CaptureEntriesPanel } from "../components/CaptureEntriesPanel";
+import { IntelligencePanel } from "../components/IntelligencePanel";
+import { RemindersPanel } from "../components/RemindersPanel";
+import { ReminderModal, type ReminderTarget } from "../components/ReminderModal";
+import { SettingsModal } from "../components/SettingsModal";
 import { EndMyDayModal } from "./EndMyDayModal";
 import { AutoClusterModal } from "./AutoClusterModal";
 import { SessionDetail } from "./SessionDetail";
-import { cleanTitle } from "../shared/session-generator";
 
 type View = "home" | "session-detail";
 
@@ -35,13 +57,27 @@ export function App() {
   const [editingGroupId, setEditingGroupId] = useState<string | null>(null);
   const [editGroupTitle, setEditGroupTitle] = useState("");
 
-  // Expanded groups & sessions
+  // Expanded groups, tab capture drawers & sessions
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(new Set());
+  const [expandedTabKeys, setExpandedTabKeys] = useState<Set<string>>(new Set());
   const [expandedSessionId, setExpandedSessionId] = useState<string | null>(null);
+
+  // New features state: auto-capture, settings, intelligence, reminders
+  const [autoCaptureEnabled, setAutoCaptureEnabled] = useState(false);
+  const [excludedDomains, setExcludedDomains] = useState<string[]>([]);
+  const [geminiApiKey, setGeminiApiKey] = useState<string | null>(null);
+  const [reminders, setReminders] = useState<ResearchReminder[]>([]);
+  const [showRemindersSection, setShowRemindersSection] = useState(false);
+  const [highlightedReminderId, setHighlightedReminderId] = useState<string | null>(null);
+  const [reminderTarget, setReminderTarget] = useState<ReminderTarget | null>(null);
+  const [reminderDefaultNote, setReminderDefaultNote] = useState("");
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const askSectionRef = useRef<HTMLDivElement | null>(null);
 
   // End My Day Modal state (Feature 3)
   const [isEndMyDayOpen, setIsEndMyDayOpen] = useState(false);
   const [endMyDayTabs, setEndMyDayTabs] = useState<(CapturedTab | TabInfo)[]>([]);
+  const [endMyDayGroupEntries, setEndMyDayGroupEntries] = useState<CaptureEntry[]>([]);
   const [saveConfirmation, setSaveConfirmation] = useState<string | null>(null);
 
   // Auto-Cluster Modal state (Topic Auto-Clustering)
@@ -49,19 +85,24 @@ export function App() {
   const [autoClusterTabs, setAutoClusterTabs] = useState<(CapturedTab | TabInfo)[]>([]);
 
   const loadData = useCallback(async () => {
-    const allSessions = await storage.get("sessions");
-    const activeId = await storage.get("currentSessionId");
-    const groups = await storage.get("tabGroups");
-    setSessions(allSessions);
-    setCurrentSessionId(activeId);
-    setTabGroups(groups);
+    const all = await storage.getAll();
+    setSessions(all.sessions);
+    setCurrentSessionId(all.currentSessionId);
+    setTabGroups(all.tabGroups);
+    setAutoCaptureEnabled(all.autoCaptureEnabled);
+    setExcludedDomains(all.excludedDomains);
+    setGeminiApiKey(all.geminiApiKey);
+    setReminders(all.reminders);
   }, []);
 
   useEffect(() => {
     loadData();
+    return subscribeStorageChanges(() => {
+      void loadData();
+    });
   }, [loadData]);
 
-  // Handle hash routes: #end-my-day, #auto-cluster, #session/:id
+  // Handle hash routes: #end-my-day, #auto-cluster, #session/:id, #ask, #reminder/:id
   useEffect(() => {
     const handleHash = () => {
       const hash = window.location.hash;
@@ -79,6 +120,18 @@ export function App() {
         } catch {
           // ignore
         }
+      } else if (hash === "#ask") {
+        setView("home");
+        setSelectedSessionId(null);
+        setTimeout(() => {
+          askSectionRef.current?.scrollIntoView({ behavior: "smooth" });
+        }, 50);
+      } else if (hash.startsWith("#reminder/")) {
+        const remId = hash.slice(10);
+        setView("home");
+        setSelectedSessionId(null);
+        setShowRemindersSection(true);
+        if (remId) setHighlightedReminderId(remId);
       } else if (hash.startsWith("#session/")) {
         const id = hash.slice(9);
         if (id) {
@@ -162,8 +215,12 @@ export function App() {
 
   const handleOpenEndMyDay = async () => {
     const groupTabs: CapturedTab[] = [];
+    const collectedGroupEntries: CaptureEntry[] = [];
     for (const group of tabGroups) {
       groupTabs.push(...group.tabs);
+      if (group.entries && group.entries.length > 0) {
+        collectedGroupEntries.push(...group.entries);
+      }
     }
 
     let currentTabs: CapturedTab[] = [];
@@ -184,6 +241,7 @@ export function App() {
     }
 
     setEndMyDayTabs(combinedTabs);
+    setEndMyDayGroupEntries(collectedGroupEntries);
     setIsEndMyDayOpen(true);
   };
 
@@ -362,6 +420,63 @@ export function App() {
     setExpandedSessionId((prev) => (prev === sessionId ? null : sessionId));
   };
 
+  const toggleTabCaptureDrawer = (groupId: string, url: string) => {
+    const key = `${groupId}::${url}`;
+    setExpandedTabKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
+  // ── Auto-Capture & Settings ──────────────────────────────
+
+  const handleToggleAutoCapture = async (enabled: boolean) => {
+    setAutoCaptureEnabled(enabled);
+    await storage.set("autoCaptureEnabled", enabled);
+    if (typeof chrome !== "undefined" && chrome.runtime?.sendMessage) {
+      chrome.runtime.sendMessage(
+        { action: "SET_AUTO_CAPTURE", payload: { enabled } },
+        () => {
+          void chrome.runtime.lastError;
+          void loadData();
+        },
+      );
+    }
+  };
+
+  const handleScheduleFromCitation = (
+    citation: IntelligenceCitation,
+    defaultNote: string,
+  ) => {
+    setReminderDefaultNote(defaultNote);
+    if (citation.url) {
+      setReminderTarget({
+        targetType: "tab",
+        targetId: citation.groupId || citation.sessionId || citation.url,
+        groupId: citation.groupId,
+        sessionId: citation.sessionId,
+        tabUrl: citation.url,
+        title: citation.title,
+      });
+    } else if (citation.groupId) {
+      setReminderTarget({
+        targetType: "group",
+        targetId: citation.groupId,
+        groupId: citation.groupId,
+        title: citation.title,
+      });
+    } else if (citation.sessionId) {
+      setReminderTarget({
+        targetType: "session",
+        targetId: citation.sessionId,
+        sessionId: citation.sessionId,
+        title: citation.title,
+      });
+    }
+  };
+
   // ── Helpers ──────────────────────────────────────────────
 
   const getFaviconUrl = (url: string, favIconUrl?: string) => {
@@ -385,6 +500,13 @@ export function App() {
     (acc, g) => acc + g.tabs.length,
     0,
   );
+  const dueReminders = reminders.filter((r) => r.status === "due");
+  const activeRemindersCount = reminders.filter(
+    (r) => r.status === "due" || r.status === "scheduled",
+  ).length;
+  const highlightedReminder = highlightedReminderId
+    ? reminders.find((r) => r.id === highlightedReminderId) ?? null
+    : null;
 
   // ── View Router: Session Detail Page (Feature 4) ──────────
 
@@ -393,6 +515,7 @@ export function App() {
     if (selectedSession) {
       return (
         <SessionDetail
+          key={selectedSession.id}
           session={selectedSession}
           onBack={handleBackToHome}
           onUpdateSession={handleUpdateSession}
@@ -405,14 +528,16 @@ export function App() {
   // ── Home View ─────────────────────────────────────────────
 
   return (
-    <div style={{ maxWidth: 840, margin: "0 auto", padding: "32px 24px" }}>
+    <div style={{ maxWidth: 900, margin: "0 auto", padding: "32px 24px" }}>
       {/* Header */}
       <header
         style={{
           display: "flex",
           alignItems: "center",
           justifyContent: "space-between",
-          marginBottom: 28,
+          gap: 16,
+          flexWrap: "wrap",
+          marginBottom: 24,
         }}
       >
         <div>
@@ -424,17 +549,46 @@ export function App() {
               marginTop: 4,
             }}
           >
-            Capture research tabs like OneTab & turn them into structured daily
-            sessions
+            Capture research tabs, decisions, notes, and query your knowledge base
           </p>
         </div>
 
-        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+          <button
+            type="button"
+            className={`toggle-pill ${autoCaptureEnabled ? "active" : ""}`}
+            onClick={() => handleToggleAutoCapture(!autoCaptureEnabled)}
+            title="Automatically log visited tabs into a daily Auto-Captured group"
+          >
+            <span className={`status-dot ${autoCaptureEnabled ? "active" : ""}`} />
+            Auto-Capture: {autoCaptureEnabled ? "ON" : "OFF"}
+          </button>
+          <button
+            type="button"
+            className="btn-ghost"
+            onClick={() => setShowRemindersSection((v) => !v)}
+            style={{
+              fontSize: 12,
+              padding: "7px 12px",
+              borderColor: dueReminders.length > 0 ? "var(--warning-border)" : undefined,
+              color: dueReminders.length > 0 ? "var(--warning)" : undefined,
+            }}
+          >
+            Reminders{activeRemindersCount > 0 ? ` (${activeRemindersCount})` : ""}
+          </button>
+          <button
+            type="button"
+            className="btn-ghost"
+            onClick={() => setIsSettingsOpen(true)}
+            style={{ fontSize: 12, padding: "7px 12px" }}
+          >
+            Settings
+          </button>
           <button
             className="btn-primary"
             onClick={handleOpenAutoCluster}
             style={{
-              padding: "9px 16px",
+              padding: "8px 14px",
               fontSize: 13,
               fontWeight: 600,
               color: "white",
@@ -447,7 +601,7 @@ export function App() {
             className="btn-primary"
             onClick={handleOpenEndMyDay}
             style={{
-              padding: "9px 16px",
+              padding: "8px 14px",
               fontSize: 13,
               fontWeight: 600,
               color: "white",
@@ -459,7 +613,7 @@ export function App() {
             className="btn-primary"
             onClick={() => handleCapture(true)}
             disabled={isCapturing}
-            style={{ padding: "9px 16px", fontSize: 13, fontWeight: 600 }}
+            style={{ padding: "8px 14px", fontSize: 13, fontWeight: 600 }}
           >
             {isCapturing ? "Capturing..." : "Capture & Close"}
           </button>
@@ -540,6 +694,142 @@ export function App() {
             ×
           </button>
         </div>
+      )}
+
+      {/* Highlighted or Due Reminders Banner */}
+      {(highlightedReminder || dueReminders.length > 0) && (
+        <div
+          style={{
+            background: "var(--warning-subtle)",
+            border: "1px solid var(--warning-border)",
+            borderRadius: "var(--radius)",
+            padding: "14px 18px",
+            marginBottom: 24,
+            display: "flex",
+            flexDirection: "column",
+            gap: 8,
+          }}
+        >
+          {(() => {
+            const active = highlightedReminder ?? dueReminders[0];
+            return (
+              <>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                    <span className="badge badge-warning">
+                      {active.status === "due" ? "Reminder Due" : "Resumed Reminder"}
+                    </span>
+                    <span style={{ fontSize: 14, fontWeight: 600 }}>
+                      {active.title}
+                    </span>
+                  </div>
+                  {highlightedReminder && (
+                    <button
+                      type="button"
+                      className="btn-ghost btn-xs"
+                      onClick={() => setHighlightedReminderId(null)}
+                    >
+                      Close
+                    </button>
+                  )}
+                </div>
+                {active.note && (
+                  <div
+                    style={{
+                      fontSize: 13,
+                      color: "var(--text-primary)",
+                      background: "var(--bg-primary)",
+                      border: "1px solid var(--border)",
+                      borderRadius: "var(--radius-sm)",
+                      padding: "8px 10px",
+                    }}
+                  >
+                    {active.note}
+                  </div>
+                )}
+                {active.status === "due" && (
+                  <div style={{ display: "flex", gap: 8 }}>
+                    <button
+                      type="button"
+                      className="btn-primary btn-sm"
+                      onClick={async () => {
+                        const res = await resumeReminder(active);
+                        await loadData();
+                        setSaveConfirmation(res.message);
+                      }}
+                    >
+                      Resume Research
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-ghost btn-sm"
+                      onClick={async () => {
+                        await snoozeReminder(active.id, 15);
+                        await loadData();
+                      }}
+                    >
+                      Snooze 15m
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-ghost btn-sm"
+                      onClick={async () => {
+                        await updateReminderStatus(active.id, "dismissed");
+                        await loadData();
+                      }}
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                )}
+              </>
+            );
+          })()}
+        </div>
+      )}
+
+      {/* Intelligence Layer - Ask Brain */}
+      <section ref={askSectionRef} style={{ marginBottom: 28 }}>
+        <IntelligencePanel
+          geminiApiKey={geminiApiKey}
+          onSaveApiKey={async (key) => {
+            await storage.set("geminiApiKey", key);
+            setGeminiApiKey(key);
+            setSaveConfirmation("Gemini API key saved.");
+          }}
+          onScheduleReminderForCitation={handleScheduleFromCitation}
+          onOpenSession={handleOpenSessionDetail}
+        />
+      </section>
+
+      {/* Scheduled Reminders Section */}
+      {showRemindersSection && (
+        <section style={{ marginBottom: 32 }}>
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              marginBottom: 12,
+            }}
+          >
+            <h2 style={{ ...sectionHeadingStyle, marginBottom: 0 }}>
+              Scheduled Reminders ({activeRemindersCount})
+            </h2>
+            <button
+              type="button"
+              className="btn-ghost btn-xs"
+              onClick={() => setShowRemindersSection(false)}
+            >
+              Hide
+            </button>
+          </div>
+          <RemindersPanel
+            reminders={reminders}
+            onRefresh={loadData}
+            onFeedback={(msg) => setSaveConfirmation(msg)}
+          />
+        </section>
       )}
 
       {/* ── End My Day Callout Banner (when tabs are captured) ── */}
@@ -629,6 +919,8 @@ export function App() {
           <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
             {tabGroups.map((group) => {
               const isExpanded = expandedGroups.has(group.id);
+              const groupEntryCounts = countEntriesByKind(group.entries);
+              const groupEntryTotal = (group.entries ?? []).length;
               return (
                 <div
                   key={group.id}
@@ -646,11 +938,12 @@ export function App() {
                       display: "flex",
                       alignItems: "center",
                       justifyContent: "space-between",
+                      gap: 12,
                       cursor: "pointer",
                     }}
                     onClick={() => toggleExpandGroup(group.id)}
                   >
-                    <div style={{ flex: 1 }}>
+                    <div style={{ flex: 1, minWidth: 0 }}>
                       {editingGroupId === group.id ? (
                         <form
                           onSubmit={(e) => {
@@ -696,6 +989,7 @@ export function App() {
                               display: "flex",
                               alignItems: "center",
                               gap: 8,
+                              flexWrap: "wrap",
                             }}
                           >
                             <span
@@ -710,7 +1004,7 @@ export function App() {
                             >
                               ▶
                             </span>
-                            {group.title}
+                            <span>{group.title}</span>
                             <span
                               style={{
                                 background: "var(--accent)",
@@ -723,6 +1017,26 @@ export function App() {
                             >
                               {group.tabs.length}
                             </span>
+                            {group.isAutoCaptured && (
+                              <span className="badge badge-neutral">
+                                Auto-Captured
+                              </span>
+                            )}
+                            {groupEntryCounts.decision > 0 && (
+                              <span className="badge badge-accent">
+                                {groupEntryCounts.decision} decision{groupEntryCounts.decision === 1 ? "" : "s"}
+                              </span>
+                            )}
+                            {groupEntryCounts.blocker > 0 && (
+                              <span className="badge badge-warning">
+                                {groupEntryCounts.blocker} blocker{groupEntryCounts.blocker === 1 ? "" : "s"}
+                              </span>
+                            )}
+                            {groupEntryCounts.note + groupEntryCounts.learning > 0 && (
+                              <span className="badge badge-neutral">
+                                {groupEntryCounts.note + groupEntryCounts.learning} note{groupEntryCounts.note + groupEntryCounts.learning === 1 ? "" : "s"}
+                              </span>
+                            )}
                           </div>
                           <div
                             style={{
@@ -740,7 +1054,7 @@ export function App() {
 
                     {/* Group actions */}
                     <div
-                      style={{ display: "flex", gap: 6 }}
+                      style={{ display: "flex", gap: 6, flexWrap: "wrap", flexShrink: 0 }}
                       onClick={(e) => e.stopPropagation()}
                     >
                       <button
@@ -758,6 +1072,32 @@ export function App() {
                         title="Open all tabs but keep the group saved"
                       >
                         Open All
+                      </button>
+                      <button
+                        className="btn-ghost"
+                        onClick={() => {
+                          if (!isExpanded) toggleExpandGroup(group.id);
+                        }}
+                        style={{ padding: "4px 10px", fontSize: 11 }}
+                        title="Add decisions, notes, learnings, or blockers for this entire group"
+                      >
+                        Notes{groupEntryTotal > 0 ? ` (${groupEntryTotal})` : ""}
+                      </button>
+                      <button
+                        className="btn-ghost"
+                        onClick={() => {
+                          setReminderDefaultNote("");
+                          setReminderTarget({
+                            targetType: "group",
+                            targetId: group.id,
+                            groupId: group.id,
+                            title: group.title,
+                          });
+                        }}
+                        style={{ padding: "4px 10px", fontSize: 11 }}
+                        title="Schedule reminder to resume this entire tab group"
+                      >
+                        Remind
                       </button>
                       <button
                         className="btn-ghost"
@@ -783,120 +1123,256 @@ export function App() {
                     </div>
                   </div>
 
-                  {/* Expanded tab list */}
+                  {/* Expanded group: Group-level capture + per-tab list with inline capture */}
                   {isExpanded && (
                     <div
                       style={{
                         borderTop: "1px solid var(--border)",
-                        padding: "8px 0",
+                        padding: "12px 0 8px 0",
                       }}
                     >
-                      {group.tabs.map((tab, index) => (
-                        <div
-                          key={`${tab.url}-${index}`}
-                          style={{
-                            display: "flex",
-                            alignItems: "center",
-                            padding: "6px 16px",
-                            gap: 10,
-                            transition: "background 100ms",
+                      {/* Group-level Decisions, Notes, Learnings & Blockers */}
+                      <div
+                        style={{
+                          margin: "0 16px 12px 16px",
+                          padding: "12px 14px",
+                          background: "var(--bg-tertiary)",
+                          border: "1px solid var(--border)",
+                          borderRadius: "var(--radius)",
+                        }}
+                      >
+                        <CaptureEntriesPanel
+                          compact
+                          title="Group Decisions, Notes, Learnings & Blockers"
+                          entries={group.entries ?? []}
+                          onAdd={async (kind: CaptureEntryKind, text: string) => {
+                            await addEntryToGroup(group.id, kind, text);
+                            await loadData();
                           }}
-                          onMouseEnter={(e) => {
-                            (e.currentTarget as HTMLDivElement).style.background =
-                              "var(--bg-tertiary)";
+                          onToggleResolved={async (entryId: string) => {
+                            await toggleGroupEntryResolved(group.id, entryId);
+                            await loadData();
                           }}
-                          onMouseLeave={(e) => {
-                            (e.currentTarget as HTMLDivElement).style.background =
-                              "transparent";
+                          onDelete={async (entryId: string) => {
+                            await deleteGroupEntry(group.id, entryId);
+                            await loadData();
                           }}
-                        >
-                          {/* Favicon */}
-                          <img
-                            src={getFaviconUrl(tab.url, tab.favIconUrl)}
-                            alt=""
-                            style={{
-                              width: 16,
-                              height: 16,
-                              borderRadius: 2,
-                              flexShrink: 0,
-                            }}
-                            onError={(e) => {
-                              (e.target as HTMLImageElement).style.display =
-                                "none";
-                            }}
-                          />
+                          emptyMessage="Capture notes, key learnings, decisions, or blockers for this entire tab group."
+                        />
+                      </div>
 
-                          {/* Title + URL */}
-                          <div style={{ flex: 1, minWidth: 0 }}>
+                      {group.tabs.map((tab, index) => {
+                        const tabDrawerKey = `${group.id}::${tab.url}`;
+                        const isTabDrawerOpen = expandedTabKeys.has(tabDrawerKey);
+                        const tabEntries = tab.entries ?? [];
+                        const tabEntryCounts = countEntriesByKind(tabEntries);
+                        return (
+                          <div key={`${tab.url}-${index}`}>
                             <div
                               style={{
-                                fontSize: 13,
-                                fontWeight: 500,
-                                whiteSpace: "nowrap",
-                                overflow: "hidden",
-                                textOverflow: "ellipsis",
-                                cursor: "pointer",
-                                color: "var(--accent-hover)",
+                                display: "flex",
+                                alignItems: "center",
+                                padding: "6px 16px",
+                                gap: 10,
+                                transition: "background 100ms",
                               }}
-                              onClick={() =>
-                                handleRestoreTab(group.id, tab.url, false)
-                              }
-                              title={tab.title}
-                            >
-                              {tab.title}
-                            </div>
-                            <div
-                              style={{
-                                fontSize: 11,
-                                color: "var(--text-muted)",
-                                whiteSpace: "nowrap",
-                                overflow: "hidden",
-                                textOverflow: "ellipsis",
+                              onMouseEnter={(e) => {
+                                (e.currentTarget as HTMLDivElement).style.background =
+                                  "var(--bg-tertiary)";
                               }}
-                              title={tab.url}
+                              onMouseLeave={(e) => {
+                                (e.currentTarget as HTMLDivElement).style.background =
+                                  "transparent";
+                              }}
                             >
-                              {tab.url}
-                            </div>
-                          </div>
+                              {/* Favicon */}
+                              <img
+                                src={getFaviconUrl(tab.url, tab.favIconUrl)}
+                                alt=""
+                                style={{
+                                  width: 16,
+                                  height: 16,
+                                  borderRadius: 2,
+                                  flexShrink: 0,
+                                }}
+                                onError={(e) => {
+                                  (e.target as HTMLImageElement).style.display =
+                                    "none";
+                                }}
+                              />
 
-                          {/* Tab actions */}
-                          <div
-                            style={{
-                              display: "flex",
-                              gap: 4,
-                              flexShrink: 0,
-                            }}
-                          >
-                            <button
-                              className="btn-ghost"
-                              onClick={() =>
-                                handleRestoreTab(group.id, tab.url, true)
-                              }
-                              style={{
-                                padding: "2px 8px",
-                                fontSize: 11,
-                              }}
-                              title="Open this tab and remove from list"
-                            >
-                              Open & Remove
-                            </button>
-                            <button
-                              className="btn-ghost"
-                              onClick={() =>
-                                handleDeleteTabFromGroup(group.id, tab.url)
-                              }
-                              style={{
-                                padding: "2px 8px",
-                                fontSize: 11,
-                                color: "var(--danger)",
-                              }}
-                              title="Remove from list without opening"
-                            >
-                              ×
-                            </button>
+                              {/* Title + URL + inline badges */}
+                              <div style={{ flex: 1, minWidth: 0 }}>
+                                <div
+                                  style={{
+                                    display: "flex",
+                                    alignItems: "center",
+                                    gap: 6,
+                                  }}
+                                >
+                                  <div
+                                    style={{
+                                      fontSize: 13,
+                                      fontWeight: 500,
+                                      whiteSpace: "nowrap",
+                                      overflow: "hidden",
+                                      textOverflow: "ellipsis",
+                                      cursor: "pointer",
+                                      color: "var(--accent-hover)",
+                                      minWidth: 0,
+                                    }}
+                                    onClick={() =>
+                                      handleRestoreTab(group.id, tab.url, false)
+                                    }
+                                    title={tab.title}
+                                  >
+                                    {tab.title}
+                                  </div>
+                                  {tabEntryCounts.decision > 0 && (
+                                    <span className="badge badge-accent">
+                                      {tabEntryCounts.decision} dec
+                                    </span>
+                                  )}
+                                  {tabEntryCounts.blocker > 0 && (
+                                    <span className="badge badge-warning">
+                                      {tabEntryCounts.blocker} blk
+                                    </span>
+                                  )}
+                                </div>
+                                <div
+                                  style={{
+                                    fontSize: 11,
+                                    color: "var(--text-muted)",
+                                    whiteSpace: "nowrap",
+                                    overflow: "hidden",
+                                    textOverflow: "ellipsis",
+                                  }}
+                                  title={tab.url}
+                                >
+                                  {tab.url}
+                                </div>
+                              </div>
+
+                              {/* Tab actions */}
+                              <div
+                                style={{
+                                  display: "flex",
+                                  gap: 4,
+                                  flexShrink: 0,
+                                }}
+                              >
+                                <button
+                                  className="btn-ghost"
+                                  onClick={() =>
+                                    toggleTabCaptureDrawer(group.id, tab.url)
+                                  }
+                                  style={{
+                                    padding: "2px 8px",
+                                    fontSize: 11,
+                                    borderColor: isTabDrawerOpen
+                                      ? "var(--accent)"
+                                      : undefined,
+                                    color: isTabDrawerOpen
+                                      ? "var(--accent-hover)"
+                                      : undefined,
+                                  }}
+                                  title="Add notes, decisions, learnings, or blockers for this tab"
+                                >
+                                  {tabEntries.length > 0
+                                    ? `Notes (${tabEntries.length})`
+                                    : "+ Note"}
+                                </button>
+                                <button
+                                  className="btn-ghost"
+                                  onClick={() => {
+                                    setReminderDefaultNote("");
+                                    setReminderTarget({
+                                      targetType: "tab",
+                                      targetId: group.id,
+                                      groupId: group.id,
+                                      tabUrl: tab.url,
+                                      title: tab.title,
+                                    });
+                                  }}
+                                  style={{
+                                    padding: "2px 8px",
+                                    fontSize: 11,
+                                  }}
+                                  title="Schedule a reminder with note for this tab"
+                                >
+                                  Remind
+                                </button>
+                                <button
+                                  className="btn-ghost"
+                                  onClick={() =>
+                                    handleRestoreTab(group.id, tab.url, true)
+                                  }
+                                  style={{
+                                    padding: "2px 8px",
+                                    fontSize: 11,
+                                  }}
+                                  title="Open this tab and remove from list"
+                                >
+                                  Open & Remove
+                                </button>
+                                <button
+                                  className="btn-ghost"
+                                  onClick={() =>
+                                    handleDeleteTabFromGroup(group.id, tab.url)
+                                  }
+                                  style={{
+                                    padding: "2px 8px",
+                                    fontSize: 11,
+                                    color: "var(--danger)",
+                                  }}
+                                  title="Remove from list without opening"
+                                >
+                                  ×
+                                </button>
+                              </div>
+                            </div>
+
+                            {/* Individual Tab Capture Drawer */}
+                            {isTabDrawerOpen && (
+                              <div
+                                style={{
+                                  margin: "4px 16px 10px 42px",
+                                  padding: "10px 12px",
+                                  background: "var(--bg-primary)",
+                                  border: "1px solid var(--border)",
+                                  borderRadius: "var(--radius)",
+                                }}
+                              >
+                                <CaptureEntriesPanel
+                                  compact
+                                  entries={tabEntries}
+                                  onAdd={async (kind: CaptureEntryKind, text: string) => {
+                                    await addEntryToTab(group.id, tab.url, kind, text);
+                                    await loadData();
+                                  }}
+                                  onToggleResolved={async (entryId: string) => {
+                                    await toggleTabEntryResolved(
+                                      group.id,
+                                      tab.url,
+                                      entryId,
+                                    );
+                                    await loadData();
+                                  }}
+                                  onDelete={async (entryId: string) => {
+                                    await deleteTabEntry(
+                                      group.id,
+                                      tab.url,
+                                      entryId,
+                                    );
+                                    await loadData();
+                                  }}
+                                  emptyMessage="Add decisions, notes, learnings, or blockers for this individual tab."
+                                />
+                              </div>
+                            )}
                           </div>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
                 </div>
@@ -1222,6 +1698,7 @@ export function App() {
         isOpen={isEndMyDayOpen}
         onClose={() => setIsEndMyDayOpen(false)}
         tabs={endMyDayTabs}
+        groupEntries={endMyDayGroupEntries}
         hasTabGroups={tabGroups.length > 0}
         onSave={handleSaveEndMyDaySession}
         onSwitchToAutoCluster={() => {
@@ -1243,6 +1720,33 @@ export function App() {
         }}
       />
 
+      {/* Reminder Modal */}
+      <ReminderModal
+        target={reminderTarget}
+        defaultNote={reminderDefaultNote}
+        onClose={() => setReminderTarget(null)}
+        onScheduled={() => {
+          void loadData();
+          setSaveConfirmation("Research reminder scheduled.");
+        }}
+      />
+
+      {/* Settings Modal */}
+      <SettingsModal
+        isOpen={isSettingsOpen}
+        onClose={() => setIsSettingsOpen(false)}
+        geminiApiKey={geminiApiKey}
+        excludedDomains={excludedDomains}
+        autoCaptureEnabled={autoCaptureEnabled}
+        onToggleAutoCapture={handleToggleAutoCapture}
+        onSaveSettings={async (key, domains) => {
+          await storage.set("geminiApiKey", key);
+          await storage.set("excludedDomains", domains);
+          await loadData();
+          setSaveConfirmation("Settings saved.");
+        }}
+      />
+
       <footer
         style={{
           marginTop: 48,
@@ -1251,7 +1755,7 @@ export function App() {
           color: "var(--text-muted)",
         }}
       >
-        Research Brain v0.2.0
+        Research Brain v0.3.0
       </footer>
     </div>
   );

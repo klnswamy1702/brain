@@ -5,6 +5,9 @@ const DEFAULTS: StorageSchema = {
   currentSessionId: null,
   geminiApiKey: null,
   tabGroups: [],
+  autoCaptureEnabled: false,
+  excludedDomains: [],
+  reminders: [],
 };
 
 const isExtension =
@@ -36,6 +39,9 @@ export const storage = {
       return;
     }
     localStorage.setItem(`brain:${key}`, JSON.stringify(value));
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("brain-storage-change", { detail: { key } }));
+    }
   },
 
   async getAll(): Promise<StorageSchema> {
@@ -43,11 +49,15 @@ export const storage = {
       const result = await chrome.storage.local.get(Object.keys(DEFAULTS));
       return { ...DEFAULTS, ...result } as StorageSchema;
     }
-    const sessions = await this.get("sessions");
-    const currentSessionId = await this.get("currentSessionId");
-    const geminiApiKey = await this.get("geminiApiKey");
-    const tabGroups = await this.get("tabGroups");
-    return { sessions, currentSessionId, geminiApiKey, tabGroups };
+    return {
+      sessions: await this.get("sessions"),
+      currentSessionId: await this.get("currentSessionId"),
+      geminiApiKey: await this.get("geminiApiKey"),
+      tabGroups: await this.get("tabGroups"),
+      autoCaptureEnabled: await this.get("autoCaptureEnabled"),
+      excludedDomains: await this.get("excludedDomains"),
+      reminders: await this.get("reminders"),
+    };
   },
 
   async clear(): Promise<void> {
@@ -60,3 +70,27 @@ export const storage = {
     }
   },
 };
+
+/** Subscribe to storage changes across popup, side panel, app, and background worker. */
+export function subscribeStorageChanges(onChange: () => void): () => void {
+  if (isExtension && chrome.storage.onChanged) {
+    const listener = (
+      _changes: { [key: string]: chrome.storage.StorageChange },
+      areaName: string,
+    ) => {
+      if (areaName === "local") onChange();
+    };
+    chrome.storage.onChanged.addListener(listener);
+    return () => chrome.storage.onChanged.removeListener(listener);
+  }
+  if (typeof window !== "undefined") {
+    const listener = () => onChange();
+    window.addEventListener("brain-storage-change", listener);
+    window.addEventListener("storage", listener);
+    return () => {
+      window.removeEventListener("brain-storage-change", listener);
+      window.removeEventListener("storage", listener);
+    };
+  }
+  return () => {};
+}

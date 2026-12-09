@@ -1,7 +1,15 @@
 import { useState } from "react";
-import type { Session, ResearchSource } from "../shared/types";
+import type {
+  CaptureEntry,
+  CaptureEntryKind,
+  ResearchSource,
+  Session,
+} from "../shared/types";
 import { openTab, openTabs } from "../shared/tabs";
 import { deriveResearchState, cleanTitle } from "../shared/session-generator";
+import { createCaptureEntry, ENTRY_KIND_META } from "../shared/capture";
+import { CaptureEntriesPanel } from "../components/CaptureEntriesPanel";
+import { ReminderModal, type ReminderTarget } from "../components/ReminderModal";
 
 interface SessionDetailProps {
   session: Session;
@@ -44,6 +52,12 @@ export function SessionDetail({
     session.stoppingPoint || derivedState.stoppingPoint,
   );
 
+  const [sessionEntries, setSessionEntries] = useState<CaptureEntry[]>(
+    session.entries ?? [],
+  );
+  const [expandedSourceUrl, setExpandedSourceUrl] = useState<string | null>(null);
+  const [reminderTarget, setReminderTarget] = useState<ReminderTarget | null>(null);
+
   // Sources search/filter
   const [sourceSearch, setSourceSearch] = useState("");
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -74,27 +88,109 @@ export function SessionDetail({
 
   // Save session edits
   const saveChanges = async (partial: Partial<Session>) => {
+    const nextEntries = partial.entries ?? sessionEntries;
+    const nextLearnings = partial.keyLearnings ?? learnings;
+    const nextUnresolved = partial.openQuestions ?? unresolved;
     const updated: Session = {
       ...session,
       ...partial,
       title: partial.title ?? title,
       objective: partial.objective ?? objective,
       summary: partial.summary ?? summary,
-      keyLearnings: partial.keyLearnings ?? learnings,
+      keyLearnings: nextLearnings,
       insights: partial.insights ?? insights,
-      openQuestions: partial.openQuestions ?? unresolved,
+      openQuestions: nextUnresolved,
+      entries: nextEntries,
+      decisions: nextEntries.filter((e) => e.kind === "decision").map((e) => e.text),
+      notes: nextEntries.filter((e) => e.kind === "note").map((e) => e.text),
       stoppingPoint: partial.stoppingPoint ?? stoppingPoint,
       researchState: {
         objective: partial.objective ?? objective,
-        learnings: partial.keyLearnings ?? learnings,
+        learnings: nextLearnings,
         insights: partial.insights ?? insights,
-        unresolved: partial.openQuestions ?? unresolved,
+        unresolved: nextUnresolved,
         stoppingPoint: partial.stoppingPoint ?? stoppingPoint,
       },
     };
     await onUpdateSession(updated);
     setFeedback("✓ Changes saved to session notebook.");
     setTimeout(() => setFeedback(null), 3000);
+  };
+
+  const handleAddSessionEntry = async (kind: CaptureEntryKind, text: string) => {
+    const entry = createCaptureEntry(kind, text);
+    const nextEntries = [entry, ...sessionEntries];
+    setSessionEntries(nextEntries);
+    const nextLearnings =
+      kind === "learning" && !learnings.includes(entry.text)
+        ? [entry.text, ...learnings]
+        : learnings;
+    const nextUnresolved =
+      kind === "blocker" && !unresolved.includes(entry.text)
+        ? [entry.text, ...unresolved]
+        : unresolved;
+    setLearnings(nextLearnings);
+    setUnresolved(nextUnresolved);
+    await saveChanges({
+      entries: nextEntries,
+      keyLearnings: nextLearnings,
+      openQuestions: nextUnresolved,
+    });
+  };
+
+  const handleToggleSessionEntryResolved = async (entryId: string) => {
+    const nextEntries = sessionEntries.map((e) =>
+      e.id === entryId ? { ...e, resolved: !e.resolved, updatedAt: Date.now() } : e,
+    );
+    setSessionEntries(nextEntries);
+    await saveChanges({ entries: nextEntries });
+  };
+
+  const handleDeleteSessionEntry = async (entryId: string) => {
+    const nextEntries = sessionEntries.filter((e) => e.id !== entryId);
+    setSessionEntries(nextEntries);
+    await saveChanges({ entries: nextEntries });
+  };
+
+  const handleAddSourceEntry = async (
+    sourceUrl: string,
+    kind: CaptureEntryKind,
+    text: string,
+  ) => {
+    const entry = createCaptureEntry(kind, text);
+    const nextSources = sources.map((s) =>
+      s.url === sourceUrl ? { ...s, entries: [entry, ...(s.entries ?? [])] } : s,
+    );
+    await saveChanges({ sources: nextSources });
+  };
+
+  const handleToggleSourceEntryResolved = async (
+    sourceUrl: string,
+    entryId: string,
+  ) => {
+    const nextSources = sources.map((s) => {
+      if (s.url !== sourceUrl) return s;
+      return {
+        ...s,
+        entries: (s.entries ?? []).map((e) =>
+          e.id === entryId
+            ? { ...e, resolved: !e.resolved, updatedAt: Date.now() }
+            : e,
+        ),
+      };
+    });
+    await saveChanges({ sources: nextSources });
+  };
+
+  const handleDeleteSourceEntry = async (sourceUrl: string, entryId: string) => {
+    const nextSources = sources.map((s) => {
+      if (s.url !== sourceUrl) return s;
+      return {
+        ...s,
+        entries: (s.entries ?? []).filter((e) => e.id !== entryId),
+      };
+    });
+    await saveChanges({ sources: nextSources });
   };
 
   // Continue Research action
@@ -173,6 +269,23 @@ export function SessionDetail({
         </button>
 
         <div style={{ display: "flex", gap: 8 }}>
+          <button
+            className="btn-ghost"
+            onClick={() =>
+              setReminderTarget({
+                targetType: "session",
+                targetId: session.id,
+                sessionId: session.id,
+                title: session.title,
+              })
+            }
+            style={{
+              padding: "7px 14px",
+              fontSize: 13,
+            }}
+          >
+            Schedule Reminder
+          </button>
           <button
             className="btn-primary"
             onClick={handleContinueResearch}
@@ -685,7 +798,29 @@ export function SessionDetail({
           </section>
         </div>
 
-        {/* 5. Key Insights & Analytical Observations */}
+        {/* 5. Decisions, Notes & Follow-ups */}
+        <section
+          style={{
+            background: "var(--bg-secondary)",
+            border: "1px solid var(--border)",
+            borderRadius: "var(--radius)",
+            padding: "18px 20px",
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 12 }}>
+            <h2 style={sectionHeaderStyle}>Decisions, Notes & Follow-ups</h2>
+            <span style={fidelityBadgeStyle}>User Captured</span>
+          </div>
+          <CaptureEntriesPanel
+            entries={sessionEntries}
+            onAdd={handleAddSessionEntry}
+            onToggleResolved={handleToggleSessionEntryResolved}
+            onDelete={handleDeleteSessionEntry}
+            emptyMessage="Record key decisions, notes, learnings, or blockers for this research session."
+          />
+        </section>
+
+        {/* 6. Key Insights & Analytical Observations */}
         {insights.length > 0 && (
           <section
             style={{
@@ -817,111 +952,199 @@ export function SessionDetail({
           </div>
         ) : (
           <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-            {filteredSources.map((source, idx) => (
-              <div
-                key={idx}
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  padding: "10px 14px",
-                  borderRadius: "var(--radius)",
-                  background: "var(--bg-primary)",
-                  border: "1px solid var(--border)",
-                  gap: 12,
-                  transition: "border-color 100ms",
-                }}
-              >
-                {/* Favicon */}
-                <img
-                  src={getFaviconUrl(source)}
-                  alt=""
+            {filteredSources.map((source, idx) => {
+              const sourceEntries = source.entries ?? [];
+              const isSourceExpanded = expandedSourceUrl === source.url;
+              return (
+                <div
+                  key={idx}
                   style={{
-                    width: 16,
-                    height: 16,
-                    borderRadius: 2,
-                    flexShrink: 0,
+                    borderRadius: "var(--radius)",
+                    background: "var(--bg-primary)",
+                    border: "1px solid var(--border)",
+                    overflow: "hidden",
                   }}
-                  onError={(e) => {
-                    (e.target as HTMLImageElement).style.display = "none";
-                  }}
-                />
+                >
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      padding: "10px 14px",
+                      gap: 12,
+                    }}
+                  >
+                    {/* Favicon */}
+                    <img
+                      src={getFaviconUrl(source)}
+                      alt=""
+                      style={{
+                        width: 16,
+                        height: 16,
+                        borderRadius: 2,
+                        flexShrink: 0,
+                      }}
+                      onError={(e) => {
+                        (e.target as HTMLImageElement).style.display = "none";
+                      }}
+                    />
 
-                {/* Title & URL */}
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div
-                    style={{
-                      fontSize: 13,
-                      fontWeight: 600,
-                      color: "var(--text-primary)",
-                      whiteSpace: "nowrap",
-                      overflow: "hidden",
-                      textOverflow: "ellipsis",
-                      cursor: "pointer",
-                    }}
-                    onClick={() => openTab(source.url)}
-                    title={source.title}
-                  >
-                    {cleanTitle(source.title) || source.title}
+                    {/* Title & URL */}
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                        <div
+                          style={{
+                            fontSize: 13,
+                            fontWeight: 600,
+                            color: "var(--text-primary)",
+                            whiteSpace: "nowrap",
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                            cursor: "pointer",
+                          }}
+                          onClick={() => openTab(source.url)}
+                          title={source.title}
+                        >
+                          {cleanTitle(source.title) || source.title}
+                        </div>
+                        {sourceEntries.length > 0 && (
+                          <span className="badge badge-accent">
+                            {sourceEntries.length} note{sourceEntries.length === 1 ? "" : "s"}
+                          </span>
+                        )}
+                      </div>
+                      <div
+                        style={{
+                          fontSize: 11,
+                          color: "var(--text-muted)",
+                          whiteSpace: "nowrap",
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          marginTop: 2,
+                        }}
+                      >
+                        <a
+                          href={source.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          style={{ color: "var(--text-muted)", textDecoration: "none" }}
+                          onClick={(e) => {
+                            e.preventDefault();
+                            openTab(source.url);
+                          }}
+                        >
+                          {source.url}
+                        </a>
+                      </div>
+                      {!isSourceExpanded && sourceEntries.length > 0 && (
+                        <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 6 }}>
+                          {sourceEntries.slice(0, 3).map((entry) => (
+                            <span
+                              key={entry.id}
+                              className={`badge ${ENTRY_KIND_META[entry.kind].badgeClass}`}
+                            >
+                              {ENTRY_KIND_META[entry.kind].shortLabel}: {entry.text.slice(0, 48)}
+                              {entry.text.length > 48 ? "..." : ""}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Domain Pill */}
+                    {source.domain && (
+                      <span
+                        style={{
+                          background: "var(--bg-tertiary)",
+                          color: "var(--text-secondary)",
+                          fontSize: 11,
+                          padding: "2px 8px",
+                          borderRadius: 9999,
+                          flexShrink: 0,
+                        }}
+                      >
+                        {source.domain}
+                      </span>
+                    )}
+
+                    {/* Source Actions */}
+                    <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
+                      <button
+                        className="btn-ghost"
+                        onClick={() =>
+                          setExpandedSourceUrl(isSourceExpanded ? null : source.url)
+                        }
+                        style={{ padding: "4px 10px", fontSize: 11 }}
+                      >
+                        {sourceEntries.length > 0
+                          ? `Notes (${sourceEntries.length})`
+                          : "+ Note"}
+                      </button>
+                      <button
+                        className="btn-ghost"
+                        onClick={() =>
+                          setReminderTarget({
+                            targetType: "tab",
+                            targetId: session.id,
+                            sessionId: session.id,
+                            tabUrl: source.url,
+                            title: source.title,
+                          })
+                        }
+                        style={{ padding: "4px 10px", fontSize: 11 }}
+                        title="Schedule reminder for this source"
+                      >
+                        Remind
+                      </button>
+                      <button
+                        className="btn-ghost"
+                        onClick={() => openTab(source.url)}
+                        style={{ padding: "4px 10px", fontSize: 11 }}
+                        title="Open source URL in new tab"
+                      >
+                        Open ↗
+                      </button>
+                    </div>
                   </div>
-                  <div
-                    style={{
-                      fontSize: 11,
-                      color: "var(--text-muted)",
-                      whiteSpace: "nowrap",
-                      overflow: "hidden",
-                      textOverflow: "ellipsis",
-                      marginTop: 2,
-                    }}
-                  >
-                    <a
-                      href={source.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      style={{ color: "var(--text-muted)", textDecoration: "none" }}
-                      onClick={(e) => {
-                        e.preventDefault();
-                        openTab(source.url);
+
+                  {isSourceExpanded && (
+                    <div
+                      style={{
+                        borderTop: "1px solid var(--border)",
+                        padding: "10px 14px",
+                        background: "var(--bg-secondary)",
                       }}
                     >
-                      {source.url}
-                    </a>
-                  </div>
+                      <CaptureEntriesPanel
+                        compact
+                        entries={sourceEntries}
+                        onAdd={(kind, text) =>
+                          handleAddSourceEntry(source.url, kind, text)
+                        }
+                        onToggleResolved={(entryId) =>
+                          handleToggleSourceEntryResolved(source.url, entryId)
+                        }
+                        onDelete={(entryId) =>
+                          handleDeleteSourceEntry(source.url, entryId)
+                        }
+                        emptyMessage="Add decisions, notes, learnings, or blockers for this source."
+                      />
+                    </div>
+                  )}
                 </div>
-
-                {/* Domain Pill */}
-                {source.domain && (
-                  <span
-                    style={{
-                      background: "var(--bg-tertiary)",
-                      color: "var(--text-secondary)",
-                      fontSize: 11,
-                      padding: "2px 8px",
-                      borderRadius: 9999,
-                      flexShrink: 0,
-                    }}
-                  >
-                    {source.domain}
-                  </span>
-                )}
-
-                {/* Open Action */}
-                <button
-                  className="btn-ghost"
-                  onClick={() => openTab(source.url)}
-                  style={{
-                    padding: "4px 10px",
-                    fontSize: 11,
-                    flexShrink: 0,
-                  }}
-                  title="Open source URL in new tab"
-                >
-                  Open ↗
-                </button>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </section>
+
+      <ReminderModal
+        target={reminderTarget}
+        onClose={() => setReminderTarget(null)}
+        onScheduled={() => {
+          setFeedback("✓ Reminder scheduled.");
+          setTimeout(() => setFeedback(null), 3000);
+        }}
+      />
     </div>
   );
 }

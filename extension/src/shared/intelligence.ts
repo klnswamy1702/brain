@@ -1,0 +1,406 @@
+import { GoogleGenAI } from "@google/genai";
+import type {
+  CaptureEntry,
+  ResearchReminder,
+  Session,
+  TabGroup,
+} from "./types";
+import { storage } from "./storage";
+
+export class MissingApiKeyError extends Error {
+  constructor() {
+    super(
+      "Gemini API key is required for Intelligence queries. Add your key in Settings to query your knowledge base.",
+    );
+    this.name = "MissingApiKeyError";
+  }
+}
+
+export interface IntelligenceCitation {
+  kind: "tab" | "group" | "session" | "reminder";
+  title: string;
+  url?: string;
+  groupId?: string;
+  sessionId?: string;
+  matchReason: string;
+}
+
+export interface IntelligenceAnswer {
+  answer: string;
+  status: "found" | "synthesized" | "not_found";
+  decisions: string[];
+  learnings: string[];
+  blockers: string[];
+  citations: IntelligenceCitation[];
+  suggestedNextStep?: string;
+}
+
+export interface KnowledgeBaseSnapshot {
+  tabGroups: TabGroup[];
+  sessions: Session[];
+  reminders: ResearchReminder[];
+}
+
+const INTELLIGENCE_RESPONSE_SCHEMA = {
+  type: "object",
+  properties: {
+    answer: {
+      type: "string",
+      description:
+        "Clear, concise answer grounded strictly in the provided knowledge base.",
+    },
+    status: {
+      type: "string",
+      enum: ["found", "synthesized", "not_found"],
+      description:
+        "found when directly stated in notes/decisions/tabs, synthesized when combining multiple stored records, not_found when absent.",
+    },
+    decisions: {
+      type: "array",
+      items: { type: "string" },
+      description: "Relevant decisions recorded by the user.",
+    },
+    learnings: {
+      type: "array",
+      items: { type: "string" },
+      description: "Relevant key learnings or notes from the knowledge base.",
+    },
+    blockers: {
+      type: "array",
+      items: { type: "string" },
+      description: "Relevant open blockers, unresolved questions, or follow-ups.",
+    },
+    citations: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          kind: {
+            type: "string",
+            enum: ["tab", "group", "session", "reminder"],
+          },
+          title: { type: "string" },
+          url: { type: "string" },
+          groupId: { type: "string" },
+          sessionId: { type: "string" },
+          matchReason: { type: "string" },
+        },
+        required: ["kind", "title", "matchReason"],
+      },
+      description: "Exact tabs, tab groups, sessions, or reminders supporting the answer.",
+    },
+    suggestedNextStep: {
+      type: "string",
+      description: "Optional concrete next research step or reminder suggestion.",
+    },
+  },
+  required: [
+    "answer",
+    "status",
+    "decisions",
+    "learnings",
+    "blockers",
+    "citations",
+  ],
+};
+
+function formatEntriesForPrompt(entries: CaptureEntry[] = [], indent = "  "): string[] {
+  return entries.map((e) => {
+    const resolvedTag =
+      e.kind === "blocker" ? (e.resolved ? " [RESOLVED]" : " [OPEN]") : "";
+    const date = new Date(e.createdAt).toLocaleString("en-US", {
+      month: "short",
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+    });
+    return `${indent}- [${e.kind.toUpperCase()}${resolvedTag}] (${date}): ${e.text}`;
+  });
+}
+
+function scoreTextOverlap(haystack: string, queryTerms: string[]): number {
+  if (queryTerms.length === 0) return 0;
+  const lower = haystack.toLowerCase();
+  let score = 0;
+  for (const term of queryTerms) {
+    if (lower.includes(term)) score += 1;
+  }
+  return score;
+}
+
+/** Build a structured, token-budgeted representation of the entire Research Brain knowledge base. */
+export function buildKnowledgeBaseContext(
+  snapshot: KnowledgeBaseSnapshot,
+  query: string,
+  maxChars: number = 100_000,
+): string {
+  const queryTerms = query
+    .toLowerCase()
+    .split(/\s+/)
+    .map((t) => t.replace(/[^a-z0-9.-]/g, ""))
+    .filter((t) => t.length >= 2);
+
+  const blocks: string[] = [];
+  let charCount = 0;
+
+  const pushBlock = (block: string): boolean => {
+    if (charCount + block.length > maxChars) return false;
+    blocks.push(block);
+    charCount += block.length + 2;
+    return true;
+  };
+
+  // Reminders first (high priority, compact)
+  if (snapshot.reminders.length > 0) {
+    const lines = ["## REMINDERS"];
+    for (const r of snapshot.reminders) {
+      const when = new Date(r.scheduledFor).toLocaleString("en-US");
+      lines.push(
+        `- Reminder (${r.status}) for ${r.targetType} "${r.title}" at ${when}` +
+          (r.groupId ? ` | groupId=${r.groupId}` : "") +
+          (r.sessionId ? ` | sessionId=${r.sessionId}` : "") +
+          (r.tabUrl ? ` | url=${r.tabUrl}` : "") +
+          (r.note ? ` | note="${r.note}"` : ""),
+      );
+    }
+    pushBlock(lines.join("\n"));
+  }
+
+  // Sort tab groups by query relevance then recency
+  const rankedGroups = [...snapshot.tabGroups].sort((a, b) => {
+    const aText = [
+      a.title,
+      ...(a.entries ?? []).map((e) => e.text),
+      ...a.tabs.map((t) => `${t.title} ${t.url} ${(t.entries ?? []).map((e) => e.text).join(" ")}`),
+    ].join(" ");
+    const bText = [
+      b.title,
+      ...(b.entries ?? []).map((e) => e.text),
+      ...b.tabs.map((t) => `${t.title} ${t.url} ${(t.entries ?? []).map((e) => e.text).join(" ")}`),
+    ].join(" ");
+    const diff = scoreTextOverlap(bText, queryTerms) - scoreTextOverlap(aText, queryTerms);
+    return diff !== 0 ? diff : b.capturedAt - a.capturedAt;
+  });
+
+  if (rankedGroups.length > 0) {
+    pushBlock("## TAB GROUPS & CAPTURED TABS");
+    for (const group of rankedGroups) {
+      const lines: string[] = [];
+      const capturedDate = new Date(group.capturedAt).toLocaleString("en-US");
+      lines.push(
+        `### Group: "${group.title}" (groupId=${group.id}, capturedAt=${capturedDate}, autoCaptured=${Boolean(group.isAutoCaptured)})`,
+      );
+      if (group.entries && group.entries.length > 0) {
+        lines.push("  Group Annotations:");
+        lines.push(...formatEntriesForPrompt(group.entries, "    "));
+      }
+      if (group.tabs.length > 0) {
+        lines.push("  Tabs:");
+        for (const tab of group.tabs) {
+          lines.push(`    - Tab: "${tab.title}" | url=${tab.url} | groupId=${group.id}`);
+          if (tab.entries && tab.entries.length > 0) {
+            lines.push(...formatEntriesForPrompt(tab.entries, "      "));
+          }
+        }
+      }
+      if (!pushBlock(lines.join("\n"))) break;
+    }
+  }
+
+  // Sort sessions by query relevance then recency
+  const rankedSessions = [...snapshot.sessions].sort((a, b) => {
+    const aText = [
+      a.title,
+      a.objective ?? "",
+      a.summary ?? "",
+      ...(a.topics ?? []),
+      ...(a.decisions ?? []),
+      ...(a.notes ?? []),
+      ...(a.keyLearnings ?? []),
+      ...(a.openQuestions ?? []),
+      ...(a.entries ?? []).map((e) => e.text),
+    ].join(" ");
+    const bText = [
+      b.title,
+      b.objective ?? "",
+      b.summary ?? "",
+      ...(b.topics ?? []),
+      ...(b.decisions ?? []),
+      ...(b.notes ?? []),
+      ...(b.keyLearnings ?? []),
+      ...(b.openQuestions ?? []),
+      ...(b.entries ?? []).map((e) => e.text),
+    ].join(" ");
+    const diff = scoreTextOverlap(bText, queryTerms) - scoreTextOverlap(aText, queryTerms);
+    return diff !== 0 ? diff : b.createdAt - a.createdAt;
+  });
+
+  if (rankedSessions.length > 0) {
+    pushBlock("## SAVED RESEARCH SESSIONS");
+    for (const session of rankedSessions) {
+      const lines: string[] = [];
+      const createdDate = new Date(session.createdAt).toLocaleString("en-US");
+      lines.push(
+        `### Session: "${session.title}" (sessionId=${session.id}, createdAt=${createdDate})`,
+      );
+      if (session.topics?.length) {
+        lines.push(`  Topics: ${session.topics.join(", ")}`);
+      }
+      if (session.objective) lines.push(`  Objective: ${session.objective}`);
+      if (session.summary) lines.push(`  Summary: ${session.summary}`);
+      if (session.decisions?.length) {
+        lines.push(`  Decisions: ${session.decisions.join(" | ")}`);
+      }
+      if (session.notes?.length) {
+        lines.push(`  Notes: ${session.notes.join(" | ")}`);
+      }
+      if (session.keyLearnings?.length) {
+        lines.push(`  Key Learnings: ${session.keyLearnings.join(" | ")}`);
+      }
+      if (session.insights?.length) {
+        lines.push(`  Insights: ${session.insights.join(" | ")}`);
+      }
+      if (session.openQuestions?.length) {
+        lines.push(`  Open Questions / Blockers: ${session.openQuestions.join(" | ")}`);
+      }
+      if (session.stoppingPoint) {
+        lines.push(`  Stopping Point: ${session.stoppingPoint}`);
+      }
+      if (session.entries?.length) {
+        lines.push("  Session Entries:");
+        lines.push(...formatEntriesForPrompt(session.entries, "    "));
+      }
+      if (session.sources?.length) {
+        lines.push("  Sources:");
+        for (const src of session.sources) {
+          lines.push(`    - Source: "${src.title}" | url=${src.url} | sessionId=${session.id}`);
+          if (src.entries?.length) {
+            lines.push(...formatEntriesForPrompt(src.entries, "      "));
+          }
+        }
+      }
+      if (!pushBlock(lines.join("\n"))) break;
+    }
+  }
+
+  return blocks.join("\n\n");
+}
+
+function parseIntelligenceOutput(rawText: string): IntelligenceAnswer {
+  const cleaned = rawText
+    .trim()
+    .replace(/^```json\s*/i, "")
+    .replace(/^```\s*/i, "")
+    .replace(/```\s*$/i, "")
+    .trim();
+
+  try {
+    const parsed = JSON.parse(cleaned) as Partial<IntelligenceAnswer>;
+    return {
+      answer:
+        typeof parsed.answer === "string" && parsed.answer.trim()
+          ? parsed.answer
+          : "No response generated.",
+      status:
+        parsed.status === "found" ||
+        parsed.status === "synthesized" ||
+        parsed.status === "not_found"
+          ? parsed.status
+          : "synthesized",
+      decisions: Array.isArray(parsed.decisions)
+        ? parsed.decisions.filter((x): x is string => typeof x === "string")
+        : [],
+      learnings: Array.isArray(parsed.learnings)
+        ? parsed.learnings.filter((x): x is string => typeof x === "string")
+        : [],
+      blockers: Array.isArray(parsed.blockers)
+        ? parsed.blockers.filter((x): x is string => typeof x === "string")
+        : [],
+      citations: Array.isArray(parsed.citations)
+        ? parsed.citations.filter(
+            (c): c is IntelligenceCitation =>
+              Boolean(c && typeof c === "object" && typeof c.title === "string"),
+          )
+        : [],
+      suggestedNextStep:
+        typeof parsed.suggestedNextStep === "string"
+          ? parsed.suggestedNextStep
+          : undefined,
+    };
+  } catch {
+    return {
+      answer: rawText.trim() || "Unable to parse model response.",
+      status: "synthesized",
+      decisions: [],
+      learnings: [],
+      blockers: [],
+      citations: [],
+    };
+  }
+}
+
+/** Query the entire knowledge base (tabs, groups, sessions, notes, decisions, blockers, reminders) using Gemini. */
+export async function queryKnowledgeBase(
+  query: string,
+  explicitApiKey?: string | null,
+): Promise<IntelligenceAnswer> {
+  const trimmedQuery = query.trim();
+  if (!trimmedQuery) {
+    throw new Error("Please enter a question to query your knowledge base.");
+  }
+
+  const [storedKey, tabGroups, sessions, reminders] = await Promise.all([
+    explicitApiKey !== undefined ? Promise.resolve(explicitApiKey) : storage.get("geminiApiKey"),
+    storage.get("tabGroups"),
+    storage.get("sessions"),
+    storage.get("reminders"),
+  ]);
+
+  const apiKey = (storedKey || "").trim();
+  if (!apiKey) {
+    throw new MissingApiKeyError();
+  }
+
+  const hasAnyData =
+    tabGroups.length > 0 || sessions.length > 0 || reminders.length > 0;
+  if (!hasAnyData) {
+    return {
+      answer:
+        "Your Research Brain knowledge base is currently empty. Capture tabs, add decisions or notes, or save a research session first.",
+      status: "not_found",
+      decisions: [],
+      learnings: [],
+      blockers: [],
+      citations: [],
+    };
+  }
+
+  const contextText = buildKnowledgeBaseContext(
+    { tabGroups, sessions, reminders },
+    trimmedQuery,
+  );
+
+  const ai = new GoogleGenAI({ apiKey });
+  const interaction = await ai.interactions.create({
+    model: "gemini-4-hydrogen",
+    system_instruction:
+      "You are Research Brain's Intelligence Layer. Answer the user's question strictly using ONLY the provided knowledge base of captured tabs, tab groups, research sessions, decisions, notes, key learnings, open blockers/follow-ups, and scheduled reminders. " +
+      "Always include exact matching citations with exact titles, URLs, groupIds, or sessionIds from the context when relevant. " +
+      "Do not invent URLs, facts, or decisions that are not present in the context. " +
+      "If nothing in the knowledge base matches the query, set status to 'not_found' and state clearly what was searched.",
+    input: `USER QUERY:\n${trimmedQuery}\n\nKNOWLEDGE BASE:\n${contextText}`,
+    response_format: {
+      type: "text",
+      mime_type: "application/json",
+      schema: INTELLIGENCE_RESPONSE_SCHEMA,
+    },
+    store: false,
+  });
+
+  const text = interaction.output_text ?? "";
+  if (!text) {
+    throw new Error("Gemini returned an empty response.");
+  }
+
+  return parseIntelligenceOutput(text);
+}

@@ -77,7 +77,7 @@ export function App() {
   const [openRouterApiKey, setOpenRouterApiKey] = useState<string | null>(null);
   const [openRouterModel, setOpenRouterModel] = useState("openai/gpt-4o");
   const [geminiApiKey, setGeminiApiKey] = useState<string | null>(null);
-  const [geminiModel, setGeminiModel] = useState("gemini-4-hydrogen");
+  const [geminiModel, setGeminiModel] = useState("gemini-3.5-flash-lite");
   const [reminders, setReminders] = useState<ResearchReminder[]>([]);
   const [showRemindersSection, setShowRemindersSection] = useState(false);
   const [highlightedReminderId, setHighlightedReminderId] = useState<string | null>(null);

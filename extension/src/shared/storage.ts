@@ -5,7 +5,7 @@ const DEFAULTS: StorageSchema = {
   currentSessionId: null,
   aiProvider: "openrouter",
   geminiApiKey: null,
-  geminiModel: "gemini-4-hydrogen",
+  geminiModel: "gemini-3.5-flash-lite",
   openRouterApiKey: null,
   openRouterModel: "openai/gpt-4o",
   tabGroups: [],
@@ -23,15 +23,28 @@ const isExtension =
  * Storage abstraction that works in both Chrome extension and regular browser.
  * Uses chrome.storage.local when available, falls back to localStorage.
  */
+function normalizeStoredValue<K extends keyof StorageSchema>(
+  key: K,
+  value: unknown,
+): StorageSchema[K] {
+  if (
+    key === "geminiModel" &&
+    (typeof value !== "string" || !value.trim() || value === "gemini-4-argon")
+  ) {
+    return DEFAULTS.geminiModel as StorageSchema[K];
+  }
+  return (value as StorageSchema[K]) ?? DEFAULTS[key];
+}
+
 export const storage = {
   async get<K extends keyof StorageSchema>(key: K): Promise<StorageSchema[K]> {
     if (isExtension) {
       const result = await chrome.storage.local.get(key);
-      return (result[key] as StorageSchema[K]) ?? DEFAULTS[key];
+      return normalizeStoredValue(key, result[key]);
     }
     const raw = localStorage.getItem(`brain:${key}`);
     if (raw === null) return DEFAULTS[key];
-    return JSON.parse(raw) as StorageSchema[K];
+    return normalizeStoredValue(key, JSON.parse(raw));
   },
 
   async set<K extends keyof StorageSchema>(
@@ -51,7 +64,11 @@ export const storage = {
   async getAll(): Promise<StorageSchema> {
     if (isExtension) {
       const result = await chrome.storage.local.get(Object.keys(DEFAULTS));
-      return { ...DEFAULTS, ...result } as StorageSchema;
+      return {
+        ...DEFAULTS,
+        ...result,
+        geminiModel: normalizeStoredValue("geminiModel", result.geminiModel),
+      } as StorageSchema;
     }
     return {
       sessions: await this.get("sessions"),

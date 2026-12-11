@@ -9,13 +9,14 @@ import type {
 import { storage } from "./storage";
 
 export const DEFAULT_OPENROUTER_MODEL = "openai/gpt-4o";
-export const DEFAULT_GEMINI_MODEL = "gemini-4-hydrogen";
+export const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
 
 const GEMINI_FALLBACK_MODELS = [
-  "gemini-4-hydrogen",
   "gemini-3.5-flash-lite",
-  "gemini-4-argon",
+  "gemini-3.1-flash-lite",
   "gemini-3.8-flash",
+  "gemini-4-carbon",
+  "gemini-4-hydrogen",
 ];
 
 export class MissingApiKeyError extends Error {
@@ -477,15 +478,30 @@ export async function queryOpenRouter(
   return { text, modelUsed: data?.model || targetModel };
 }
 
-/** Query Gemini Interactions API with automatic fallback on 503/429 demand spikes. */
+function isFallbackWorthyGeminiError(err: unknown): boolean {
+  const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+  return (
+    isRetryableCapacityError(err) ||
+    msg.includes("404") ||
+    msg.includes("no longer available") ||
+    msg.includes("not found")
+  );
+}
+
+/** Query Gemini Interactions API with automatic fallback on 503/429/404 model issues. */
 async function queryGeminiWithFallback(
   apiKey: string,
   primaryModel: string,
   userPrompt: string,
 ): Promise<{ text: string; modelUsed: string }> {
   const ai = new GoogleGenAI({ apiKey });
+  const requested = primaryModel.trim();
+  const normalizedPrimary =
+    !requested || requested === "gemini-4-argon"
+      ? DEFAULT_GEMINI_MODEL
+      : requested;
   const candidateModels = Array.from(
-    new Set([primaryModel.trim() || DEFAULT_GEMINI_MODEL, ...GEMINI_FALLBACK_MODELS]),
+    new Set([normalizedPrimary, ...GEMINI_FALLBACK_MODELS]),
   );
 
   let lastError: unknown = null;
@@ -510,7 +526,7 @@ async function queryGeminiWithFallback(
       return { text, modelUsed: model };
     } catch (err: unknown) {
       lastError = err;
-      if (isRetryableCapacityError(err) && i < candidateModels.length - 1) {
+      if (isFallbackWorthyGeminiError(err) && i < candidateModels.length - 1) {
         continue;
       }
       throw err;

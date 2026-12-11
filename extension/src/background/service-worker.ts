@@ -242,6 +242,14 @@ chrome.runtime.onInstalled.addListener(async () => {
   if (!groups || !Array.isArray(groups)) {
     await storage.set("tabGroups", []);
   }
+  const currentGeminiModel = await storage.get("geminiModel");
+  if (
+    !currentGeminiModel ||
+    currentGeminiModel === "gemini-4-argon" ||
+    currentGeminiModel === "gemini-4-hydrogen"
+  ) {
+    await storage.set("geminiModel", "gemini-3.5-flash-lite");
+  }
   await syncReminderAlarms();
   await updateExtensionBadge();
 });

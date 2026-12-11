@@ -51,7 +51,7 @@ export function SidePanel() {
   const [openRouterApiKey, setOpenRouterApiKey] = useState<string | null>(null);
   const [openRouterModel, setOpenRouterModel] = useState("openai/gpt-4o");
   const [geminiApiKey, setGeminiApiKey] = useState<string | null>(null);
-  const [geminiModel, setGeminiModel] = useState("gemini-4-hydrogen");
+  const [geminiModel, setGeminiModel] = useState("gemini-3.5-flash-lite");
   const [reminders, setReminders] = useState<ResearchReminder[]>([]);
   const [activeTab, setActiveTab] = useState<ActiveTabSnapshot | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);

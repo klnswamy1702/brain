@@ -37,10 +37,11 @@ const OPENROUTER_PRESETS = [
 ];
 
 const GEMINI_MODEL_OPTIONS = [
-  "gemini-4-hydrogen",
   "gemini-3.5-flash-lite",
-  "gemini-4-argon",
+  "gemini-3.1-flash-lite",
   "gemini-3.8-flash",
+  "gemini-4-carbon",
+  "gemini-4-hydrogen",
 ];
 
 export function SettingsModal({
@@ -62,8 +63,10 @@ export function SettingsModal({
     openRouterModel || DEFAULT_OPENROUTER_MODEL,
   );
   const [geminiKeyInput, setGeminiKeyInput] = useState(geminiApiKey || "");
+  const normalizeGemini = (m?: string) =>
+    !m || m === "gemini-4-argon" ? DEFAULT_GEMINI_MODEL : m;
   const [geminiModelInput, setGeminiModelInput] = useState(
-    geminiModel || DEFAULT_GEMINI_MODEL,
+    normalizeGemini(geminiModel),
   );
   const [domains, setDomains] = useState<string[]>(excludedDomains);
   const [newDomain, setNewDomain] = useState("");
@@ -75,7 +78,7 @@ export function SettingsModal({
     setOrKeyInput(openRouterApiKey || "");
     setOrModelInput(openRouterModel || DEFAULT_OPENROUTER_MODEL);
     setGeminiKeyInput(geminiApiKey || "");
-    setGeminiModelInput(geminiModel || DEFAULT_GEMINI_MODEL);
+    setGeminiModelInput(normalizeGemini(geminiModel));
     setDomains(excludedDomains);
     setNewDomain("");
   }, [
@@ -394,7 +397,9 @@ export function SettingsModal({
             </div>
 
             <div>
-              <label style={labelStyle}>Preferred Gemini Model (auto-falls back on 503)</label>
+              <label style={labelStyle}>
+                Preferred Gemini Model (defaults to lightweight Flash-Lite, auto-falls back on 503/404)
+              </label>
               <select
                 value={geminiModelInput}
                 onChange={(e) => setGeminiModelInput(e.target.value)}

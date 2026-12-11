@@ -1,12 +1,24 @@
-import { useState } from "react";
+import { useState, useEffect, useCallback } from "react";
 import type {
+  CapturedTab,
   CaptureEntry,
   CaptureEntryKind,
   ResearchSource,
   Session,
+  TabGroup,
+  TabInfo,
 } from "../shared/types";
-import { openTab, openTabs } from "../shared/tabs";
-import { deriveResearchState, cleanTitle } from "../shared/session-generator";
+import { captureCurrentTabs, openTab, openTabs } from "../shared/tabs";
+import { storage } from "../shared/storage";
+import {
+  BRAIN_DRAG_MIME,
+  cleanTitle,
+  deriveResearchState,
+  extractDroppedTabs,
+  mergeSourcesIntoSession,
+  normalizeTabUrl,
+  type BrainDragPayload,
+} from "../shared/session-generator";
 import { createCaptureEntry, ENTRY_KIND_META } from "../shared/capture";
 import { CaptureEntriesPanel } from "../components/CaptureEntriesPanel";
 import { ReminderModal, type ReminderTarget } from "../components/ReminderModal";
@@ -63,6 +75,35 @@ export function SessionDetail({
   const [feedback, setFeedback] = useState<string | null>(null);
   const [isContinuing, setIsContinuing] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
+
+  // Add / Drag-and-Drop Tabs Builder (open by default on blank sessions)
+  const initialSourceCount =
+    session.sources?.length || session.tabs?.length || 0;
+  const [showAddTabsPanel, setShowAddTabsPanel] = useState(
+    initialSourceCount === 0,
+  );
+  const [pickerSourceTab, setPickerSourceTab] = useState<"open" | "groups">("open");
+  const [openBrowserTabs, setOpenBrowserTabs] = useState<CapturedTab[]>([]);
+  const [savedTabGroups, setSavedTabGroups] = useState<TabGroup[]>([]);
+  const [newTabUrl, setNewTabUrl] = useState("");
+  const [newTabTitle, setNewTabTitle] = useState("");
+  const [newTabError, setNewTabError] = useState<string | null>(null);
+  const [isDragOverSources, setIsDragOverSources] = useState(false);
+
+  const loadAvailableTabs = useCallback(async () => {
+    const [groups, current] = await Promise.all([
+      storage.get("tabGroups"),
+      captureCurrentTabs().catch(() => [] as CapturedTab[]),
+    ]);
+    setSavedTabGroups(groups);
+    setOpenBrowserTabs(current);
+  }, []);
+
+  useEffect(() => {
+    if (showAddTabsPanel) {
+      void loadAvailableTabs();
+    }
+  }, [showAddTabsPanel, loadAvailableTabs]);
 
   const sources: ResearchSource[] =
     session.sources && session.sources.length > 0
@@ -191,6 +232,80 @@ export function SessionDetail({
       };
     });
     await saveChanges({ sources: nextSources });
+  };
+
+  const addTabsToSession = async (
+    incoming: (CapturedTab | ResearchSource | TabInfo)[],
+    extraEntries: CaptureEntry[] = [],
+  ) => {
+    if (incoming.length === 0) return;
+    const currentSnapshot: Session = {
+      ...session,
+      title,
+      objective,
+      summary,
+      sources,
+      keyLearnings: learnings,
+      insights,
+      openQuestions: unresolved,
+      entries: sessionEntries,
+      stoppingPoint,
+    };
+    const { session: merged, addedCount } = mergeSourcesIntoSession(
+      currentSnapshot,
+      incoming,
+      extraEntries,
+    );
+    setLearnings(merged.keyLearnings ?? learnings);
+    setUnresolved(merged.openQuestions ?? unresolved);
+    setSessionEntries(merged.entries ?? sessionEntries);
+    if (merged.stoppingPoint) setStoppingPoint(merged.stoppingPoint);
+    if (merged.objective) setObjective(merged.objective);
+
+    await onUpdateSession(merged);
+    setFeedback(
+      addedCount > 0
+        ? `✓ Added ${addedCount} tab${addedCount === 1 ? "" : "s"} to session.`
+        : "Tab(s) already in this session.",
+    );
+    setTimeout(() => setFeedback(null), 3000);
+  };
+
+  const handleAddNewTab = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const normalized = normalizeTabUrl(newTabUrl);
+    if (!normalized) {
+      setNewTabError("Enter a valid http(s) URL or domain (e.g. react.dev).");
+      return;
+    }
+    setNewTabError(null);
+    await addTabsToSession([
+      {
+        url: normalized.url,
+        title: newTabTitle.trim() || normalized.titleFallback,
+      },
+    ]);
+    setNewTabUrl("");
+    setNewTabTitle("");
+  };
+
+  const handleRemoveSource = async (urlToRemove: string) => {
+    const nextSources = sources.filter((s) => s.url !== urlToRemove);
+    await saveChanges({
+      sources: nextSources,
+      tabCount: nextSources.length,
+    });
+  };
+
+  const handleDropOnSources = async (dataTransfer: DataTransfer) => {
+    setIsDragOverSources(false);
+    const { tabs, entries } = extractDroppedTabs(dataTransfer);
+    if (tabs.length === 0) {
+      setFeedback("Drop a tab, tab group, or http(s) URL to add it.");
+      setTimeout(() => setFeedback(null), 3000);
+      return;
+    }
+    await addTabsToSession(tabs, entries);
   };
 
   // Continue Research action
@@ -894,11 +1009,28 @@ export function SessionDetail({
 
       {/* ── 7. Captured Sources Archive ── */}
       <section
+        onDragOver={(e) => {
+          e.preventDefault();
+          e.dataTransfer.dropEffect = "copy";
+          if (!isDragOverSources) setIsDragOverSources(true);
+        }}
+        onDragLeave={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+            setIsDragOverSources(false);
+          }
+        }}
+        onDrop={(e) => {
+          e.preventDefault();
+          void handleDropOnSources(e.dataTransfer);
+        }}
         style={{
           background: "var(--bg-secondary)",
-          border: "1px solid var(--border)",
+          border: isDragOverSources
+            ? "1px solid var(--accent)"
+            : "1px solid var(--border)",
           borderRadius: 12,
           padding: "20px 24px",
+          transition: "border-color 150ms ease",
         }}
       >
         <div
@@ -916,7 +1048,7 @@ export function SessionDetail({
               Captured Sources ({sources.length})
             </h2>
             <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
-              Direct clickable original URLs
+              Drag tabs or URLs here, or add from below
             </span>
           </div>
 
@@ -929,6 +1061,13 @@ export function SessionDetail({
               style={{ fontSize: 12, padding: "5px 10px", width: 180 }}
             />
             <button
+              className="btn-primary"
+              onClick={() => setShowAddTabsPanel((v) => !v)}
+              style={{ fontSize: 12, padding: "5px 12px", fontWeight: 600 }}
+            >
+              {showAddTabsPanel ? "Hide Tab Picker" : "+ Add Tabs"}
+            </button>
+            <button
               className="btn-ghost"
               onClick={handleContinueResearch}
               style={{ fontSize: 12, padding: "5px 12px" }}
@@ -939,6 +1078,407 @@ export function SessionDetail({
           </div>
         </div>
 
+        {/* Add New or Existing Tabs Panel */}
+        {showAddTabsPanel && (
+          <div
+            style={{
+              background: "var(--bg-primary)",
+              border: "1px solid var(--border)",
+              borderRadius: "var(--radius)",
+              padding: 14,
+              marginBottom: 16,
+              display: "flex",
+              flexDirection: "column",
+              gap: 14,
+            }}
+          >
+            {/* Add New Tab by URL */}
+            <form
+              onSubmit={handleAddNewTab}
+              style={{ display: "flex", flexDirection: "column", gap: 8 }}
+            >
+              <div
+                style={{
+                  fontSize: 11,
+                  fontWeight: 700,
+                  textTransform: "uppercase",
+                  letterSpacing: "0.5px",
+                  color: "var(--text-secondary)",
+                }}
+              >
+                Add New Tab by URL
+              </div>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                <input
+                  type="text"
+                  value={newTabUrl}
+                  onChange={(e) => {
+                    setNewTabUrl(e.target.value);
+                    if (newTabError) setNewTabError(null);
+                  }}
+                  placeholder="https://example.com/article or domain.com..."
+                  style={{ flex: 2, minWidth: 200, fontSize: 12, padding: "6px 10px" }}
+                />
+                <input
+                  type="text"
+                  value={newTabTitle}
+                  onChange={(e) => setNewTabTitle(e.target.value)}
+                  placeholder="Optional title..."
+                  style={{ flex: 1, minWidth: 140, fontSize: 12, padding: "6px 10px" }}
+                />
+                <button
+                  type="submit"
+                  className="btn-primary btn-sm"
+                  style={{ fontWeight: 600 }}
+                >
+                  + Add Tab
+                </button>
+              </div>
+              {newTabError && (
+                <div style={{ fontSize: 11, color: "var(--danger-hover)" }}>
+                  {newTabError}
+                </div>
+              )}
+            </form>
+
+            {/* Add Existing Tabs (Open Browser Tabs or Saved Tab Groups) */}
+            <div style={{ borderTop: "1px solid var(--border)", paddingTop: 12 }}>
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 8,
+                  marginBottom: 10,
+                  flexWrap: "wrap",
+                }}
+              >
+                <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                  <span
+                    style={{
+                      fontSize: 11,
+                      fontWeight: 700,
+                      textTransform: "uppercase",
+                      letterSpacing: "0.5px",
+                      color: "var(--text-secondary)",
+                      marginRight: 6,
+                    }}
+                  >
+                    Add Existing Tabs
+                  </span>
+                  <button
+                    type="button"
+                    className="btn-xs"
+                    onClick={() => setPickerSourceTab("open")}
+                    style={{
+                      borderRadius: "var(--radius-sm)",
+                      background:
+                        pickerSourceTab === "open"
+                          ? "var(--accent-subtle)"
+                          : "transparent",
+                      color:
+                        pickerSourceTab === "open"
+                          ? "var(--accent-hover)"
+                          : "var(--text-muted)",
+                      border:
+                        pickerSourceTab === "open"
+                          ? "1px solid var(--accent-subtle-border)"
+                          : "1px solid var(--border)",
+                    }}
+                  >
+                    Open Tabs ({openBrowserTabs.length})
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-xs"
+                    onClick={() => setPickerSourceTab("groups")}
+                    style={{
+                      borderRadius: "var(--radius-sm)",
+                      background:
+                        pickerSourceTab === "groups"
+                          ? "var(--accent-subtle)"
+                          : "transparent",
+                      color:
+                        pickerSourceTab === "groups"
+                          ? "var(--accent-hover)"
+                          : "var(--text-muted)",
+                      border:
+                        pickerSourceTab === "groups"
+                          ? "1px solid var(--accent-subtle-border)"
+                          : "1px solid var(--border)",
+                    }}
+                  >
+                    Saved Tab Groups ({savedTabGroups.length})
+                  </button>
+                </div>
+
+                <div style={{ display: "flex", gap: 6 }}>
+                  <button
+                    type="button"
+                    className="btn-ghost btn-xs"
+                    onClick={() => void loadAvailableTabs()}
+                  >
+                    Refresh
+                  </button>
+                  {pickerSourceTab === "open" && openBrowserTabs.length > 0 && (
+                    <button
+                      type="button"
+                      className="btn-ghost btn-xs"
+                      onClick={() => void addTabsToSession(openBrowserTabs)}
+                    >
+                      Add All Open
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {pickerSourceTab === "open" ? (
+                openBrowserTabs.length === 0 ? (
+                  <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
+                    No open http(s) browser tabs found.
+                  </div>
+                ) : (
+                  <div
+                    style={{
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 4,
+                      maxHeight: 220,
+                      overflowY: "auto",
+                    }}
+                  >
+                    {openBrowserTabs.map((tab, idx) => {
+                      const alreadyAdded = sources.some((s) => s.url === tab.url);
+                      return (
+                        <div
+                          key={`${tab.url}-${idx}`}
+                          draggable
+                          onDragStart={(e) => {
+                            const payload: BrainDragPayload = { kind: "tab", tab };
+                            e.dataTransfer.setData(
+                              BRAIN_DRAG_MIME,
+                              JSON.stringify(payload),
+                            );
+                            e.dataTransfer.setData("text/uri-list", tab.url);
+                            e.dataTransfer.setData("text/plain", tab.url);
+                            e.dataTransfer.effectAllowed = "copy";
+                          }}
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            gap: 8,
+                            padding: "6px 8px",
+                            borderRadius: "var(--radius-sm)",
+                            background: "var(--bg-secondary)",
+                            border: "1px solid var(--border)",
+                          }}
+                        >
+                          <span
+                            style={{
+                              color: "var(--text-muted)",
+                              fontSize: 11,
+                              cursor: "grab",
+                              userSelect: "none",
+                            }}
+                            title="Drag into Captured Sources below"
+                          >
+                            ⋮⋮
+                          </span>
+                          <div style={{ flex: 1, minWidth: 0 }}>
+                            <div
+                              style={{
+                                fontSize: 12,
+                                fontWeight: 500,
+                                whiteSpace: "nowrap",
+                                overflow: "hidden",
+                                textOverflow: "ellipsis",
+                              }}
+                              title={tab.title}
+                            >
+                              {tab.title}
+                            </div>
+                            <div
+                              style={{
+                                fontSize: 11,
+                                color: "var(--text-muted)",
+                                whiteSpace: "nowrap",
+                                overflow: "hidden",
+                                textOverflow: "ellipsis",
+                              }}
+                              title={tab.url}
+                            >
+                              {tab.url}
+                            </div>
+                          </div>
+                          {alreadyAdded ? (
+                            <span className="badge badge-success">Added</span>
+                          ) : (
+                            <button
+                              type="button"
+                              className="btn-ghost btn-xs"
+                              onClick={() => void addTabsToSession([tab])}
+                            >
+                              + Add
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )
+              ) : savedTabGroups.length === 0 ? (
+                <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
+                  No saved tab groups available yet.
+                </div>
+              ) : (
+                <div
+                  style={{
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 8,
+                    maxHeight: 260,
+                    overflowY: "auto",
+                  }}
+                >
+                  {savedTabGroups.map((grp) => (
+                    <div
+                      key={grp.id}
+                      style={{
+                        background: "var(--bg-secondary)",
+                        border: "1px solid var(--border)",
+                        borderRadius: "var(--radius-sm)",
+                        padding: 8,
+                      }}
+                    >
+                      <div
+                        draggable
+                        onDragStart={(e) => {
+                          const payload: BrainDragPayload = {
+                            kind: "group",
+                            groupId: grp.id,
+                            title: grp.title,
+                            tabs: grp.tabs,
+                            entries: grp.entries,
+                          };
+                          e.dataTransfer.setData(
+                            BRAIN_DRAG_MIME,
+                            JSON.stringify(payload),
+                          );
+                          e.dataTransfer.effectAllowed = "copy";
+                        }}
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          gap: 8,
+                          marginBottom: 6,
+                        }}
+                      >
+                        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                          <span
+                            style={{
+                              color: "var(--text-muted)",
+                              fontSize: 11,
+                              cursor: "grab",
+                              userSelect: "none",
+                            }}
+                            title="Drag entire group into Captured Sources below"
+                          >
+                            ⋮⋮
+                          </span>
+                          <span style={{ fontSize: 12, fontWeight: 600 }}>
+                            {grp.title}
+                          </span>
+                          <span className="badge badge-neutral">
+                            {grp.tabs.length}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          className="btn-ghost btn-xs"
+                          onClick={() =>
+                            void addTabsToSession(grp.tabs, grp.entries ?? [])
+                          }
+                        >
+                          + Add Group
+                        </button>
+                      </div>
+                      <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                        {grp.tabs.map((t, tidx) => {
+                          const alreadyAdded = sources.some((s) => s.url === t.url);
+                          return (
+                            <div
+                              key={`${t.url}-${tidx}`}
+                              draggable
+                              onDragStart={(e) => {
+                                e.stopPropagation();
+                                const payload: BrainDragPayload = {
+                                  kind: "tab",
+                                  tab: t,
+                                };
+                                e.dataTransfer.setData(
+                                  BRAIN_DRAG_MIME,
+                                  JSON.stringify(payload),
+                                );
+                                e.dataTransfer.setData("text/uri-list", t.url);
+                                e.dataTransfer.setData("text/plain", t.url);
+                                e.dataTransfer.effectAllowed = "copy";
+                              }}
+                              style={{
+                                display: "flex",
+                                alignItems: "center",
+                                gap: 8,
+                                padding: "4px 6px",
+                                borderRadius: "var(--radius-sm)",
+                                background: "var(--bg-primary)",
+                              }}
+                            >
+                              <span
+                                style={{
+                                  color: "var(--text-muted)",
+                                  fontSize: 11,
+                                  cursor: "grab",
+                                  userSelect: "none",
+                                }}
+                              >
+                                ⋮⋮
+                              </span>
+                              <span
+                                style={{
+                                  flex: 1,
+                                  minWidth: 0,
+                                  fontSize: 12,
+                                  whiteSpace: "nowrap",
+                                  overflow: "hidden",
+                                  textOverflow: "ellipsis",
+                                }}
+                                title={t.url}
+                              >
+                                {t.title}
+                              </span>
+                              {alreadyAdded ? (
+                                <span className="badge badge-success">Added</span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  className="btn-ghost btn-xs"
+                                  onClick={() => void addTabsToSession([t])}
+                                >
+                                  + Add
+                                </button>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
         {filteredSources.length === 0 ? (
           <div
             style={{
@@ -946,9 +1486,17 @@ export function SessionDetail({
               textAlign: "center",
               color: "var(--text-muted)",
               fontSize: 13,
+              border: isDragOverSources
+                ? "1px dashed var(--accent)"
+                : "1px dashed var(--border)",
+              borderRadius: "var(--radius)",
             }}
           >
-            {sourceSearch ? "No matching sources found." : "No sources captured in this session."}
+            {sourceSearch
+              ? "No matching sources found."
+              : isDragOverSources
+                ? "Release to add tab(s) to this session"
+                : "No sources captured in this session yet. Drag tabs/URLs here, pick existing tabs above, or add a new URL."}
           </div>
         ) : (
           <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
@@ -1102,6 +1650,18 @@ export function SessionDetail({
                         title="Open source URL in new tab"
                       >
                         Open ↗
+                      </button>
+                      <button
+                        className="btn-ghost"
+                        onClick={() => void handleRemoveSource(source.url)}
+                        style={{
+                          padding: "4px 8px",
+                          fontSize: 11,
+                          color: "var(--danger)",
+                        }}
+                        title="Remove source from this session"
+                      >
+                        ×
                       </button>
                     </div>
                   </div>

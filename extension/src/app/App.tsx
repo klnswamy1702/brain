@@ -28,6 +28,12 @@ import {
   updateReminderStatus,
 } from "../shared/reminders";
 import type { IntelligenceCitation } from "../shared/intelligence";
+import {
+  BRAIN_DRAG_MIME,
+  extractDroppedTabs,
+  mergeSourcesIntoSession,
+  type BrainDragPayload,
+} from "../shared/session-generator";
 import { CaptureEntriesPanel } from "../components/CaptureEntriesPanel";
 import { IntelligencePanel } from "../components/IntelligencePanel";
 import { RemindersPanel } from "../components/RemindersPanel";
@@ -62,6 +68,7 @@ export function App() {
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(new Set());
   const [expandedTabKeys, setExpandedTabKeys] = useState<Set<string>>(new Set());
   const [expandedSessionId, setExpandedSessionId] = useState<string | null>(null);
+  const [dragOverSessionId, setDragOverSessionId] = useState<string | null>(null);
 
   // New features state: auto-capture, settings, intelligence, reminders
   const [autoCaptureEnabled, setAutoCaptureEnabled] = useState(false);
@@ -279,6 +286,31 @@ export function App() {
     const newSessions = sessions.map((s) => (s.id === updated.id ? updated : s));
     await storage.set("sessions", newSessions);
     setSessions(newSessions);
+  };
+
+  const handleDropIntoSession = async (
+    sessionId: string,
+    dataTransfer: DataTransfer,
+  ) => {
+    setDragOverSessionId(null);
+    const { tabs, entries } = extractDroppedTabs(dataTransfer);
+    if (tabs.length === 0) return;
+
+    const target = sessions.find((s) => s.id === sessionId);
+    if (!target) return;
+
+    const { session: updatedSession, addedCount } = mergeSourcesIntoSession(
+      target,
+      tabs,
+      entries,
+    );
+    await handleUpdateSession(updatedSession);
+    setSaveConfirmation(
+      addedCount > 0
+        ? `✓ Added ${addedCount} tab${addedCount === 1 ? "" : "s"} to "${target.title}".`
+        : `All dropped tabs are already in "${target.title}".`,
+    );
+    setTimeout(() => setSaveConfirmation(null), 3500);
   };
 
   // ── Capture ──────────────────────────────────────────────
@@ -960,8 +992,23 @@ export function App() {
                     overflow: "hidden",
                   }}
                 >
-                  {/* Group header */}
+                  {/* Group header (draggable onto any session) */}
                   <div
+                    draggable={editingGroupId !== group.id}
+                    onDragStart={(e) => {
+                      const payload: BrainDragPayload = {
+                        kind: "group",
+                        groupId: group.id,
+                        title: group.title,
+                        tabs: group.tabs,
+                        entries: group.entries,
+                      };
+                      e.dataTransfer.setData(
+                        BRAIN_DRAG_MIME,
+                        JSON.stringify(payload),
+                      );
+                      e.dataTransfer.effectAllowed = "copy";
+                    }}
                     style={{
                       padding: "12px 16px",
                       display: "flex",
@@ -971,6 +1018,7 @@ export function App() {
                       cursor: "pointer",
                     }}
                     onClick={() => toggleExpandGroup(group.id)}
+                    title="Click to expand, or drag group onto a session below"
                   >
                     <div style={{ flex: 1, minWidth: 0 }}>
                       {editingGroupId === group.id ? (
@@ -1198,6 +1246,21 @@ export function App() {
                         return (
                           <div key={`${tab.url}-${index}`}>
                             <div
+                              draggable
+                              onDragStart={(e) => {
+                                e.stopPropagation();
+                                const payload: BrainDragPayload = {
+                                  kind: "tab",
+                                  tab,
+                                };
+                                e.dataTransfer.setData(
+                                  BRAIN_DRAG_MIME,
+                                  JSON.stringify(payload),
+                                );
+                                e.dataTransfer.setData("text/uri-list", tab.url);
+                                e.dataTransfer.setData("text/plain", tab.url);
+                                e.dataTransfer.effectAllowed = "copy";
+                              }}
                               style={{
                                 display: "flex",
                                 alignItems: "center",
@@ -1214,6 +1277,18 @@ export function App() {
                                   "transparent";
                               }}
                             >
+                              <span
+                                style={{
+                                  color: "var(--text-muted)",
+                                  fontSize: 12,
+                                  cursor: "grab",
+                                  userSelect: "none",
+                                  flexShrink: 0,
+                                }}
+                                title="Drag tab onto any session below"
+                              >
+                                ⋮⋮
+                              </span>
                               {/* Favicon */}
                               <img
                                 src={getFaviconUrl(tab.url, tab.favIconUrl)}
@@ -1452,6 +1527,7 @@ export function App() {
           <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
             {sessions.map((session) => {
               const isExpanded = expandedSessionId === session.id;
+              const isDragOver = dragOverSessionId === session.id;
               const tabCount =
                 session.tabCount ||
                 session.sources?.length ||
@@ -1461,14 +1537,32 @@ export function App() {
               return (
                 <div
                   key={session.id}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = "copy";
+                    if (dragOverSessionId !== session.id) {
+                      setDragOverSessionId(session.id);
+                    }
+                  }}
+                  onDragLeave={(e) => {
+                    if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+                      setDragOverSessionId(null);
+                    }
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    void handleDropIntoSession(session.id, e.dataTransfer);
+                  }}
                   style={{
-                    background: "var(--bg-secondary)",
+                    background: isDragOver
+                      ? "var(--bg-tertiary)"
+                      : "var(--bg-secondary)",
                     borderRadius: "var(--radius)",
-                    border: isExpanded
+                    border: isDragOver || isExpanded
                       ? "1px solid var(--accent)"
                       : "1px solid var(--border)",
                     overflow: "hidden",
-                    transition: "border-color 150ms ease",
+                    transition: "border-color 150ms ease, background 150ms ease",
                   }}
                 >
                   {/* Session Card Header */}
@@ -1595,7 +1689,13 @@ export function App() {
                               textOverflow: "ellipsis",
                             }}
                           >
-                            {session.objective || session.summary || "Click to open full research notebook"}
+                            {isDragOver
+                              ? "Drop tab(s) or group here to add to this session"
+                              : session.objective ||
+                                session.summary ||
+                                (tabCount === 0
+                                  ? "Blank session - drag tabs here or open notebook to add existing or new tabs"
+                                  : "Click to open full research notebook")}
                           </div>
 
                           <div
@@ -1631,7 +1731,7 @@ export function App() {
                         }}
                         title="Open full research notebook"
                       >
-                        Open Notebook
+                        {tabCount === 0 ? "+ Add Tabs" : "Open Notebook"}
                       </button>
                       <button
                         className="btn-ghost"

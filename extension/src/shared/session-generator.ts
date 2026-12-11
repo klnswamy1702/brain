@@ -569,6 +569,225 @@ export function generateResearchSessionDraft(
   };
 }
 
+/** Validate and normalize a user-entered tab URL (prepends https:// if omitted). */
+export function normalizeTabUrl(
+  rawUrl: string,
+): { url: string; titleFallback: string } | null {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  const candidate = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)
+    ? trimmed
+    : `https://${trimmed}`;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return null;
+    }
+    const host = parsed.hostname.replace(/^www\./, "");
+    const pathPart =
+      parsed.pathname && parsed.pathname !== "/" ? parsed.pathname : "";
+    return {
+      url: parsed.href,
+      titleFallback: `${host}${pathPart}`,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** Merge new or existing tabs (and optional group entries) into a Session without duplicating URLs. */
+export function mergeSourcesIntoSession(
+  session: Session,
+  incomingTabs: (CapturedTab | ResearchSource | TabInfo)[],
+  extraEntries: CaptureEntry[] = [],
+): { session: Session; addedCount: number } {
+  const existingSources: ResearchSource[] =
+    session.sources && session.sources.length > 0
+      ? [...session.sources]
+      : session.tabs?.map((t) => ({
+          title: t.title,
+          url: t.url,
+          domain: getCleanDomain(t.url),
+          capturedAt: session.createdAt,
+        })) ?? [];
+
+  const sourceMap = new Map<string, ResearchSource>();
+  for (const s of existingSources) {
+    sourceMap.set(s.url, s);
+  }
+
+  let addedCount = 0;
+  const collectedEntries: CaptureEntry[] = [...extraEntries];
+
+  for (const tab of incomingTabs) {
+    if (!tab.url) continue;
+    const incomingEntries =
+      "entries" in tab && Array.isArray(tab.entries) ? tab.entries : [];
+    if (incomingEntries.length > 0) {
+      collectedEntries.push(...incomingEntries);
+    }
+
+    const existing = sourceMap.get(tab.url);
+    if (!existing) {
+      const normalizedSource: ResearchSource = {
+        title: tab.title || getCleanDomain(tab.url) || tab.url,
+        url: tab.url,
+        favIconUrl: "favIconUrl" in tab ? tab.favIconUrl : undefined,
+        domain:
+          "domain" in tab && tab.domain
+            ? tab.domain
+            : getCleanDomain(tab.url),
+        capturedAt:
+          "capturedAt" in tab && tab.capturedAt ? tab.capturedAt : Date.now(),
+        entries: incomingEntries.length > 0 ? [...incomingEntries] : undefined,
+      };
+      existingSources.push(normalizedSource);
+      sourceMap.set(tab.url, normalizedSource);
+      addedCount += 1;
+    } else if (incomingEntries.length > 0) {
+      const mergedEntryMap = new Map<string, CaptureEntry>();
+      for (const e of existing.entries ?? []) mergedEntryMap.set(e.id, e);
+      for (const e of incomingEntries) mergedEntryMap.set(e.id, e);
+      existing.entries = Array.from(mergedEntryMap.values());
+    }
+  }
+
+  const existingEntriesMap = new Map<string, CaptureEntry>();
+  for (const e of session.entries ?? []) existingEntriesMap.set(e.id, e);
+  for (const e of collectedEntries) existingEntriesMap.set(e.id, e);
+  const nextEntries = Array.from(existingEntriesMap.values());
+
+  const nextDecisions = Array.from(
+    new Set([
+      ...(session.decisions ?? []),
+      ...nextEntries.filter((e) => e.kind === "decision").map((e) => e.text),
+    ]),
+  );
+  const nextNotes = Array.from(
+    new Set([
+      ...(session.notes ?? []),
+      ...nextEntries.filter((e) => e.kind === "note").map((e) => e.text),
+    ]),
+  );
+  const nextLearnings = Array.from(
+    new Set([
+      ...(session.keyLearnings ?? []),
+      ...collectedEntries
+        .filter((e) => e.kind === "learning")
+        .map((e) => e.text),
+    ]),
+  );
+  const nextOpenQuestions = Array.from(
+    new Set([
+      ...(session.openQuestions ?? []),
+      ...collectedEntries
+        .filter((e) => e.kind === "blocker")
+        .map((e) => (e.resolved ? `[Resolved] ${e.text}` : e.text)),
+    ]),
+  );
+
+  const shouldRefreshTopics =
+    (!session.topics ||
+      session.topics.length === 0 ||
+      (session.topics.length === 1 && session.topics[0] === "General")) &&
+    existingSources.length > 0;
+  const nextTopics = shouldRefreshTopics
+    ? extractTopics(existingSources)
+    : session.topics;
+
+  const currentStopping = session.stoppingPoint || "";
+  const nextStoppingPoint =
+    (!currentStopping || currentStopping === "No active stopping point recorded.") &&
+    existingSources.length > 0
+      ? generateStoppingPoint(existingSources)
+      : session.stoppingPoint;
+
+  const nextObjective =
+    !session.objective && existingSources.length > 0
+      ? generateObjective(nextTopics ?? ["General"], existingSources)
+      : session.objective;
+
+  const updatedSession: Session = {
+    ...session,
+    sources: existingSources,
+    tabCount: existingSources.length,
+    topics: nextTopics,
+    entries: nextEntries,
+    decisions: nextDecisions,
+    notes: nextNotes,
+    keyLearnings: nextLearnings,
+    openQuestions: nextOpenQuestions,
+    objective: nextObjective,
+    stoppingPoint: nextStoppingPoint,
+    researchState: {
+      objective:
+        nextObjective ||
+        session.researchState?.objective ||
+        generateObjective(nextTopics ?? ["General"], existingSources),
+      learnings: nextLearnings,
+      insights:
+        session.insights && session.insights.length > 0
+          ? session.insights
+          : session.researchState?.insights ?? [],
+      unresolved: nextOpenQuestions,
+      stoppingPoint:
+        nextStoppingPoint ||
+        session.researchState?.stoppingPoint ||
+        generateStoppingPoint(existingSources),
+    },
+  };
+
+  return { session: updatedSession, addedCount };
+}
+
+export const BRAIN_DRAG_MIME = "application/x-brain-tab";
+
+export type BrainDragPayload =
+  | { kind: "tab"; tab: CapturedTab | ResearchSource }
+  | {
+      kind: "group";
+      groupId: string;
+      title: string;
+      tabs: CapturedTab[];
+      entries?: CaptureEntry[];
+    };
+
+/** Extract dragged Brain tabs/groups or external browser URLs from a drop DataTransfer. */
+export function extractDroppedTabs(dataTransfer: DataTransfer): {
+  tabs: (CapturedTab | ResearchSource | TabInfo)[];
+  entries: CaptureEntry[];
+} {
+  const rawBrain = dataTransfer.getData(BRAIN_DRAG_MIME);
+  if (rawBrain) {
+    try {
+      const parsed = JSON.parse(rawBrain) as BrainDragPayload;
+      if (parsed.kind === "tab" && parsed.tab?.url) {
+        return { tabs: [parsed.tab], entries: [] };
+      }
+      if (parsed.kind === "group" && Array.isArray(parsed.tabs)) {
+        return { tabs: parsed.tabs, entries: parsed.entries ?? [] };
+      }
+    } catch {
+      // fall through to URL extraction
+    }
+  }
+
+  const rawText =
+    dataTransfer.getData("text/uri-list") ||
+    dataTransfer.getData("text/plain") ||
+    "";
+  const tabs: TabInfo[] = [];
+  for (const line of rawText.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const normalized = normalizeTabUrl(trimmed);
+    if (normalized) {
+      tabs.push({ url: normalized.url, title: normalized.titleFallback });
+    }
+  }
+  return { tabs, entries: [] };
+}
+
 /** Predefined taxonomy categories for high-signal topic clustering. */
 interface TaxonomyCategory {
   id: string;

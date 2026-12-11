@@ -3,7 +3,11 @@ import type { StorageSchema } from "./types";
 const DEFAULTS: StorageSchema = {
   sessions: [],
   currentSessionId: null,
+  aiProvider: "openrouter",
   geminiApiKey: null,
+  geminiModel: "gemini-4-hydrogen",
+  openRouterApiKey: null,
+  openRouterModel: "openai/gpt-4o",
   tabGroups: [],
   autoCaptureEnabled: false,
   excludedDomains: [],
@@ -52,7 +56,11 @@ export const storage = {
     return {
       sessions: await this.get("sessions"),
       currentSessionId: await this.get("currentSessionId"),
+      aiProvider: await this.get("aiProvider"),
       geminiApiKey: await this.get("geminiApiKey"),
+      geminiModel: await this.get("geminiModel"),
+      openRouterApiKey: await this.get("openRouterApiKey"),
+      openRouterModel: await this.get("openRouterModel"),
       tabGroups: await this.get("tabGroups"),
       autoCaptureEnabled: await this.get("autoCaptureEnabled"),
       excludedDomains: await this.get("excludedDomains"),

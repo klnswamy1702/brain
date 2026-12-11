@@ -1,39 +1,92 @@
 import { useState, useEffect } from "react";
+import type { AiProvider } from "../shared/types";
 import { normalizeDomainPattern } from "../shared/capture";
+import {
+  DEFAULT_GEMINI_MODEL,
+  DEFAULT_OPENROUTER_MODEL,
+} from "../shared/intelligence";
+
+interface SettingsSavePayload {
+  aiProvider: AiProvider;
+  openRouterApiKey: string | null;
+  openRouterModel: string;
+  geminiApiKey: string | null;
+  geminiModel: string;
+  excludedDomains: string[];
+}
 
 interface SettingsModalProps {
   isOpen: boolean;
   onClose: () => void;
+  aiProvider: AiProvider;
+  openRouterApiKey: string | null;
+  openRouterModel: string;
   geminiApiKey: string | null;
+  geminiModel: string;
   excludedDomains: string[];
   autoCaptureEnabled: boolean;
   onToggleAutoCapture: (enabled: boolean) => Promise<void>;
-  onSaveSettings: (
-    apiKey: string | null,
-    excludedDomains: string[],
-  ) => Promise<void>;
+  onSaveSettings: (payload: SettingsSavePayload) => Promise<void>;
 }
+
+const OPENROUTER_PRESETS = [
+  "openai/gpt-4o",
+  "openai/gpt-4o-mini",
+  "anthropic/claude-3.5-sonnet",
+  "google/gemini-2.5-flash",
+];
+
+const GEMINI_MODEL_OPTIONS = [
+  "gemini-4-hydrogen",
+  "gemini-3.5-flash-lite",
+  "gemini-4-argon",
+  "gemini-3.8-flash",
+];
 
 export function SettingsModal({
   isOpen,
   onClose,
+  aiProvider,
+  openRouterApiKey,
+  openRouterModel,
   geminiApiKey,
+  geminiModel,
   excludedDomains,
   autoCaptureEnabled,
   onToggleAutoCapture,
   onSaveSettings,
 }: SettingsModalProps) {
-  const [apiKeyInput, setApiKeyInput] = useState(geminiApiKey || "");
+  const [provider, setProvider] = useState<AiProvider>(aiProvider);
+  const [orKeyInput, setOrKeyInput] = useState(openRouterApiKey || "");
+  const [orModelInput, setOrModelInput] = useState(
+    openRouterModel || DEFAULT_OPENROUTER_MODEL,
+  );
+  const [geminiKeyInput, setGeminiKeyInput] = useState(geminiApiKey || "");
+  const [geminiModelInput, setGeminiModelInput] = useState(
+    geminiModel || DEFAULT_GEMINI_MODEL,
+  );
   const [domains, setDomains] = useState<string[]>(excludedDomains);
   const [newDomain, setNewDomain] = useState("");
   const [isSaving, setIsSaving] = useState(false);
 
   useEffect(() => {
     if (!isOpen) return;
-    setApiKeyInput(geminiApiKey || "");
+    setProvider(aiProvider);
+    setOrKeyInput(openRouterApiKey || "");
+    setOrModelInput(openRouterModel || DEFAULT_OPENROUTER_MODEL);
+    setGeminiKeyInput(geminiApiKey || "");
+    setGeminiModelInput(geminiModel || DEFAULT_GEMINI_MODEL);
     setDomains(excludedDomains);
     setNewDomain("");
-  }, [isOpen, geminiApiKey, excludedDomains]);
+  }, [
+    isOpen,
+    aiProvider,
+    openRouterApiKey,
+    openRouterModel,
+    geminiApiKey,
+    geminiModel,
+    excludedDomains,
+  ]);
 
   if (!isOpen) return null;
 
@@ -52,8 +105,14 @@ export function SettingsModal({
     e.preventDefault();
     setIsSaving(true);
     try {
-      const cleanedKey = apiKeyInput.trim() || null;
-      await onSaveSettings(cleanedKey, domains);
+      await onSaveSettings({
+        aiProvider: provider,
+        openRouterApiKey: orKeyInput.trim() || null,
+        openRouterModel: orModelInput.trim() || DEFAULT_OPENROUTER_MODEL,
+        geminiApiKey: geminiKeyInput.trim() || null,
+        geminiModel: geminiModelInput.trim() || DEFAULT_GEMINI_MODEL,
+        excludedDomains: domains,
+      });
       onClose();
     } finally {
       setIsSaving(false);
@@ -82,7 +141,10 @@ export function SettingsModal({
           border: "1px solid var(--border)",
           borderRadius: "var(--radius-lg)",
           width: "100%",
-          maxWidth: 520,
+          maxWidth: 540,
+          maxHeight: "90vh",
+          display: "flex",
+          flexDirection: "column",
           boxShadow: "var(--shadow-lg)",
           overflow: "hidden",
         }}
@@ -101,8 +163,14 @@ export function SettingsModal({
             <h2 style={{ fontSize: 16, fontWeight: 700 }}>
               Research Brain Settings
             </h2>
-            <p style={{ fontSize: 12, color: "var(--text-secondary)", marginTop: 2 }}>
-              Configure Gemini Intelligence, Auto-Capture, and privacy exclusions
+            <p
+              style={{
+                fontSize: 12,
+                color: "var(--text-secondary)",
+                marginTop: 2,
+              }}
+            >
+              Configure AI providers (OpenRouter / Gemini), Auto-Capture, and privacy exclusions
             </p>
           </div>
           <button
@@ -122,7 +190,13 @@ export function SettingsModal({
 
         <form
           onSubmit={handleSave}
-          style={{ padding: 20, display: "flex", flexDirection: "column", gap: 18 }}
+          style={{
+            padding: 20,
+            overflowY: "auto",
+            display: "flex",
+            flexDirection: "column",
+            gap: 18,
+          }}
         >
           {/* Auto-Capture Toggle */}
           <div
@@ -141,7 +215,13 @@ export function SettingsModal({
               <div style={{ fontSize: 13, fontWeight: 600 }}>
                 Continuous Auto-Capture
               </div>
-              <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 2 }}>
+              <div
+                style={{
+                  fontSize: 12,
+                  color: "var(--text-muted)",
+                  marginTop: 2,
+                }}
+              >
                 Automatically log visited http(s) tabs into a daily group without closing them
               </div>
             </div>
@@ -150,51 +230,188 @@ export function SettingsModal({
               className={`toggle-pill ${autoCaptureEnabled ? "active" : ""}`}
               onClick={() => onToggleAutoCapture(!autoCaptureEnabled)}
             >
-              <span className={`status-dot ${autoCaptureEnabled ? "active" : ""}`} />
+              <span
+                className={`status-dot ${autoCaptureEnabled ? "active" : ""}`}
+              />
               {autoCaptureEnabled ? "ON" : "OFF"}
             </button>
           </div>
 
-          {/* Gemini API Key */}
+          {/* Active AI Provider */}
           <div>
-            <label
+            <label style={labelStyle}>Active AI Provider (Intelligence Layer)</label>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+              {(
+                [
+                  {
+                    id: "openrouter",
+                    title: "OpenRouter",
+                    desc: "GPT-4o, Claude, Gemini via openrouter.ai",
+                  },
+                  {
+                    id: "gemini",
+                    title: "Google Gemini",
+                    desc: "Direct Gemini API with 503 model fallback",
+                  },
+                ] as const
+              ).map((item) => {
+                const isSelected = provider === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setProvider(item.id)}
+                    style={{
+                      textAlign: "left",
+                      padding: "10px 12px",
+                      background: isSelected
+                        ? "var(--accent-subtle)"
+                        : "var(--bg-primary)",
+                      border: isSelected
+                        ? "1px solid var(--accent)"
+                        : "1px solid var(--border)",
+                      color: "var(--text-primary)",
+                    }}
+                  >
+                    <div style={{ fontSize: 13, fontWeight: 600 }}>{item.title}</div>
+                    <div
+                      style={{
+                        fontSize: 11,
+                        color: "var(--text-muted)",
+                        marginTop: 2,
+                      }}
+                    >
+                      {item.desc}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* OpenRouter Config */}
+          <div
+            style={{
+              background: "var(--bg-primary)",
+              border: "1px solid var(--border)",
+              borderRadius: "var(--radius)",
+              padding: 14,
+              display: "flex",
+              flexDirection: "column",
+              gap: 10,
+            }}
+          >
+            <div
               style={{
-                display: "block",
-                fontSize: 11,
-                fontWeight: 700,
-                textTransform: "uppercase",
-                letterSpacing: "0.5px",
-                color: "var(--text-secondary)",
-                marginBottom: 6,
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
               }}
             >
-              Gemini API Key (Intelligence Layer)
-            </label>
-            <input
-              type="password"
-              value={apiKeyInput}
-              onChange={(e) => setApiKeyInput(e.target.value)}
-              placeholder="AIza..."
-              style={{ fontSize: 13 }}
-            />
-            <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 4 }}>
-              Stored locally in chrome.storage.local. Required to run Gemini queries over your knowledge base.
+              <span style={{ fontSize: 13, fontWeight: 600 }}>OpenRouter</span>
+              {provider === "openrouter" && (
+                <span className="badge badge-accent">Primary</span>
+              )}
+            </div>
+
+            <div>
+              <label style={labelStyle}>OpenRouter API Key</label>
+              <input
+                type="password"
+                value={orKeyInput}
+                onChange={(e) => setOrKeyInput(e.target.value)}
+                placeholder="sk-or-v1-..."
+                style={{ fontSize: 13 }}
+              />
+            </div>
+
+            <div>
+              <label style={labelStyle}>OpenRouter Model</label>
+              <input
+                type="text"
+                value={orModelInput}
+                onChange={(e) => setOrModelInput(e.target.value)}
+                placeholder="openai/gpt-4o"
+                style={{ fontSize: 13, marginBottom: 6 }}
+              />
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                {OPENROUTER_PRESETS.map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    className="btn-ghost btn-xs"
+                    onClick={() => setOrModelInput(preset)}
+                    style={{
+                      borderColor:
+                        orModelInput === preset ? "var(--accent)" : undefined,
+                      color:
+                        orModelInput === preset
+                          ? "var(--accent-hover)"
+                          : undefined,
+                    }}
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {/* Gemini Config */}
+          <div
+            style={{
+              background: "var(--bg-primary)",
+              border: "1px solid var(--border)",
+              borderRadius: "var(--radius)",
+              padding: 14,
+              display: "flex",
+              flexDirection: "column",
+              gap: 10,
+            }}
+          >
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+              }}
+            >
+              <span style={{ fontSize: 13, fontWeight: 600 }}>Google Gemini</span>
+              {provider === "gemini" && (
+                <span className="badge badge-accent">Primary</span>
+              )}
+            </div>
+
+            <div>
+              <label style={labelStyle}>Gemini API Key</label>
+              <input
+                type="password"
+                value={geminiKeyInput}
+                onChange={(e) => setGeminiKeyInput(e.target.value)}
+                placeholder="AIza..."
+                style={{ fontSize: 13 }}
+              />
+            </div>
+
+            <div>
+              <label style={labelStyle}>Preferred Gemini Model (auto-falls back on 503)</label>
+              <select
+                value={geminiModelInput}
+                onChange={(e) => setGeminiModelInput(e.target.value)}
+                style={{ fontSize: 13 }}
+              >
+                {GEMINI_MODEL_OPTIONS.map((m) => (
+                  <option key={m} value={m}>
+                    {m}
+                  </option>
+                ))}
+              </select>
             </div>
           </div>
 
           {/* Excluded Domains */}
           <div>
-            <label
-              style={{
-                display: "block",
-                fontSize: 11,
-                fontWeight: 700,
-                textTransform: "uppercase",
-                letterSpacing: "0.5px",
-                color: "var(--text-secondary)",
-                marginBottom: 6,
-              }}
-            >
+            <label style={labelStyle}>
               Excluded Domains (Skipped by Auto-Capture)
             </label>
             <div style={{ display: "flex", gap: 8, marginBottom: 8 }}>
@@ -272,3 +489,13 @@ export function SettingsModal({
     </div>
   );
 }
+
+const labelStyle: React.CSSProperties = {
+  display: "block",
+  fontSize: 11,
+  fontWeight: 700,
+  textTransform: "uppercase",
+  letterSpacing: "0.5px",
+  color: "var(--text-secondary)",
+  marginBottom: 6,
+};

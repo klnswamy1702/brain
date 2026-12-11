@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import type {
+  AiProvider,
   Session,
   TabGroup,
   CapturedTab,
@@ -65,7 +66,11 @@ export function App() {
   // New features state: auto-capture, settings, intelligence, reminders
   const [autoCaptureEnabled, setAutoCaptureEnabled] = useState(false);
   const [excludedDomains, setExcludedDomains] = useState<string[]>([]);
+  const [aiProvider, setAiProvider] = useState<AiProvider>("openrouter");
+  const [openRouterApiKey, setOpenRouterApiKey] = useState<string | null>(null);
+  const [openRouterModel, setOpenRouterModel] = useState("openai/gpt-4o");
   const [geminiApiKey, setGeminiApiKey] = useState<string | null>(null);
+  const [geminiModel, setGeminiModel] = useState("gemini-4-hydrogen");
   const [reminders, setReminders] = useState<ResearchReminder[]>([]);
   const [showRemindersSection, setShowRemindersSection] = useState(false);
   const [highlightedReminderId, setHighlightedReminderId] = useState<string | null>(null);
@@ -91,7 +96,11 @@ export function App() {
     setTabGroups(all.tabGroups);
     setAutoCaptureEnabled(all.autoCaptureEnabled);
     setExcludedDomains(all.excludedDomains);
+    setAiProvider(all.aiProvider);
+    setOpenRouterApiKey(all.openRouterApiKey);
+    setOpenRouterModel(all.openRouterModel);
     setGeminiApiKey(all.geminiApiKey);
+    setGeminiModel(all.geminiModel);
     setReminders(all.reminders);
   }, []);
 
@@ -791,11 +800,31 @@ export function App() {
       {/* Intelligence Layer - Ask Brain */}
       <section ref={askSectionRef} style={{ marginBottom: 28 }}>
         <IntelligencePanel
+          aiProvider={aiProvider}
+          openRouterApiKey={openRouterApiKey}
+          openRouterModel={openRouterModel}
           geminiApiKey={geminiApiKey}
-          onSaveApiKey={async (key) => {
-            await storage.set("geminiApiKey", key);
-            setGeminiApiKey(key);
-            setSaveConfirmation("Gemini API key saved.");
+          geminiModel={geminiModel}
+          onSaveProviderConfig={async ({
+            aiProvider: nextProvider,
+            apiKey,
+            openRouterModel: nextModel,
+          }) => {
+            await storage.set("aiProvider", nextProvider);
+            setAiProvider(nextProvider);
+            if (nextProvider === "openrouter") {
+              await storage.set("openRouterApiKey", apiKey);
+              setOpenRouterApiKey(apiKey);
+              if (nextModel) {
+                await storage.set("openRouterModel", nextModel);
+                setOpenRouterModel(nextModel);
+              }
+              setSaveConfirmation("OpenRouter API key saved.");
+            } else {
+              await storage.set("geminiApiKey", apiKey);
+              setGeminiApiKey(apiKey);
+              setSaveConfirmation("Gemini API key saved.");
+            }
           }}
           onScheduleReminderForCitation={handleScheduleFromCitation}
           onOpenSession={handleOpenSessionDetail}
@@ -1735,13 +1764,21 @@ export function App() {
       <SettingsModal
         isOpen={isSettingsOpen}
         onClose={() => setIsSettingsOpen(false)}
+        aiProvider={aiProvider}
+        openRouterApiKey={openRouterApiKey}
+        openRouterModel={openRouterModel}
         geminiApiKey={geminiApiKey}
+        geminiModel={geminiModel}
         excludedDomains={excludedDomains}
         autoCaptureEnabled={autoCaptureEnabled}
         onToggleAutoCapture={handleToggleAutoCapture}
-        onSaveSettings={async (key, domains) => {
-          await storage.set("geminiApiKey", key);
-          await storage.set("excludedDomains", domains);
+        onSaveSettings={async (settings) => {
+          await storage.set("aiProvider", settings.aiProvider);
+          await storage.set("openRouterApiKey", settings.openRouterApiKey);
+          await storage.set("openRouterModel", settings.openRouterModel);
+          await storage.set("geminiApiKey", settings.geminiApiKey);
+          await storage.set("geminiModel", settings.geminiModel);
+          await storage.set("excludedDomains", settings.excludedDomains);
           await loadData();
           setSaveConfirmation("Settings saved.");
         }}

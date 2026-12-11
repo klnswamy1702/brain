@@ -143,11 +143,17 @@ export interface ResearchReminder {
   firedAt?: number;
 }
 
+export type AiProvider = "openrouter" | "gemini";
+
 /** Shape of the data persisted in chrome.storage.local. */
 export interface StorageSchema {
   sessions: Session[];
   currentSessionId: string | null;
+  aiProvider: AiProvider;
   geminiApiKey: string | null;
+  geminiModel: string;
+  openRouterApiKey: string | null;
+  openRouterModel: string;
   /** Captured tab groups (OneTab-style lists). */
   tabGroups: TabGroup[];
   /** Continuous browsing auto-capture toggle. */

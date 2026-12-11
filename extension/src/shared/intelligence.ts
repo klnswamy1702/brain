@@ -1,5 +1,6 @@
 import { GoogleGenAI } from "@google/genai";
 import type {
+  AiProvider,
   CaptureEntry,
   ResearchReminder,
   Session,
@@ -7,12 +8,25 @@ import type {
 } from "./types";
 import { storage } from "./storage";
 
+export const DEFAULT_OPENROUTER_MODEL = "openai/gpt-4o";
+export const DEFAULT_GEMINI_MODEL = "gemini-4-hydrogen";
+
+const GEMINI_FALLBACK_MODELS = [
+  "gemini-4-hydrogen",
+  "gemini-3.5-flash-lite",
+  "gemini-4-argon",
+  "gemini-3.8-flash",
+];
+
 export class MissingApiKeyError extends Error {
-  constructor() {
+  provider: AiProvider;
+  constructor(provider: AiProvider = "openrouter") {
+    const label = provider === "openrouter" ? "OpenRouter" : "Gemini";
     super(
-      "Gemini API key is required for Intelligence queries. Add your key in Settings to query your knowledge base.",
+      `${label} API key is required for Intelligence queries. Add your key in Settings to query your knowledge base.`,
     );
     this.name = "MissingApiKeyError";
+    this.provider = provider;
   }
 }
 
@@ -33,12 +47,22 @@ export interface IntelligenceAnswer {
   blockers: string[];
   citations: IntelligenceCitation[];
   suggestedNextStep?: string;
+  providerUsed?: AiProvider;
+  modelUsed?: string;
 }
 
 export interface KnowledgeBaseSnapshot {
   tabGroups: TabGroup[];
   sessions: Session[];
   reminders: ResearchReminder[];
+}
+
+export interface IntelligenceQueryOverrides {
+  provider?: AiProvider;
+  openRouterApiKey?: string | null;
+  openRouterModel?: string;
+  geminiApiKey?: string | null;
+  geminiModel?: string;
 }
 
 const INTELLIGENCE_RESPONSE_SCHEMA = {
@@ -87,11 +111,13 @@ const INTELLIGENCE_RESPONSE_SCHEMA = {
         },
         required: ["kind", "title", "matchReason"],
       },
-      description: "Exact tabs, tab groups, sessions, or reminders supporting the answer.",
+      description:
+        "Exact tabs, tab groups, sessions, or reminders supporting the answer.",
     },
     suggestedNextStep: {
       type: "string",
-      description: "Optional concrete next research step or reminder suggestion.",
+      description:
+        "Optional concrete next research step or reminder suggestion.",
     },
   },
   required: [
@@ -104,7 +130,18 @@ const INTELLIGENCE_RESPONSE_SCHEMA = {
   ],
 };
 
-function formatEntriesForPrompt(entries: CaptureEntry[] = [], indent = "  "): string[] {
+const SYSTEM_INSTRUCTION =
+  "You are Research Brain's Intelligence Layer. Answer the user's question strictly using ONLY the provided knowledge base of captured tabs, tab groups, research sessions, decisions, notes, key learnings, open blockers/follow-ups, and scheduled reminders. " +
+  "Always include exact matching citations with exact titles, URLs, groupIds, or sessionIds from the context when relevant. " +
+  "Do not invent URLs, facts, or decisions that are not present in the context. " +
+  "If nothing in the knowledge base matches the query, set status to 'not_found' and state clearly what was searched. " +
+  "Respond ONLY with valid JSON matching this schema: " +
+  '{"answer": string, "status": "found"|"synthesized"|"not_found", "decisions": string[], "learnings": string[], "blockers": string[], "citations": [{"kind": "tab"|"group"|"session"|"reminder", "title": string, "url"?: string, "groupId"?: string, "sessionId"?: string, "matchReason": string}], "suggestedNextStep"?: string}.';
+
+function formatEntriesForPrompt(
+  entries: CaptureEntry[] = [],
+  indent = "  ",
+): string[] {
   return entries.map((e) => {
     const resolvedTag =
       e.kind === "blocker" ? (e.resolved ? " [RESOLVED]" : " [OPEN]") : "";
@@ -150,7 +187,6 @@ export function buildKnowledgeBaseContext(
     return true;
   };
 
-  // Reminders first (high priority, compact)
   if (snapshot.reminders.length > 0) {
     const lines = ["## REMINDERS"];
     for (const r of snapshot.reminders) {
@@ -166,19 +202,25 @@ export function buildKnowledgeBaseContext(
     pushBlock(lines.join("\n"));
   }
 
-  // Sort tab groups by query relevance then recency
   const rankedGroups = [...snapshot.tabGroups].sort((a, b) => {
     const aText = [
       a.title,
       ...(a.entries ?? []).map((e) => e.text),
-      ...a.tabs.map((t) => `${t.title} ${t.url} ${(t.entries ?? []).map((e) => e.text).join(" ")}`),
+      ...a.tabs.map(
+        (t) =>
+          `${t.title} ${t.url} ${(t.entries ?? []).map((e) => e.text).join(" ")}`,
+      ),
     ].join(" ");
     const bText = [
       b.title,
       ...(b.entries ?? []).map((e) => e.text),
-      ...b.tabs.map((t) => `${t.title} ${t.url} ${(t.entries ?? []).map((e) => e.text).join(" ")}`),
+      ...b.tabs.map(
+        (t) =>
+          `${t.title} ${t.url} ${(t.entries ?? []).map((e) => e.text).join(" ")}`,
+      ),
     ].join(" ");
-    const diff = scoreTextOverlap(bText, queryTerms) - scoreTextOverlap(aText, queryTerms);
+    const diff =
+      scoreTextOverlap(bText, queryTerms) - scoreTextOverlap(aText, queryTerms);
     return diff !== 0 ? diff : b.capturedAt - a.capturedAt;
   });
 
@@ -197,7 +239,9 @@ export function buildKnowledgeBaseContext(
       if (group.tabs.length > 0) {
         lines.push("  Tabs:");
         for (const tab of group.tabs) {
-          lines.push(`    - Tab: "${tab.title}" | url=${tab.url} | groupId=${group.id}`);
+          lines.push(
+            `    - Tab: "${tab.title}" | url=${tab.url} | groupId=${group.id}`,
+          );
           if (tab.entries && tab.entries.length > 0) {
             lines.push(...formatEntriesForPrompt(tab.entries, "      "));
           }
@@ -207,7 +251,6 @@ export function buildKnowledgeBaseContext(
     }
   }
 
-  // Sort sessions by query relevance then recency
   const rankedSessions = [...snapshot.sessions].sort((a, b) => {
     const aText = [
       a.title,
@@ -231,7 +274,8 @@ export function buildKnowledgeBaseContext(
       ...(b.openQuestions ?? []),
       ...(b.entries ?? []).map((e) => e.text),
     ].join(" ");
-    const diff = scoreTextOverlap(bText, queryTerms) - scoreTextOverlap(aText, queryTerms);
+    const diff =
+      scoreTextOverlap(bText, queryTerms) - scoreTextOverlap(aText, queryTerms);
     return diff !== 0 ? diff : b.createdAt - a.createdAt;
   });
 
@@ -261,7 +305,9 @@ export function buildKnowledgeBaseContext(
         lines.push(`  Insights: ${session.insights.join(" | ")}`);
       }
       if (session.openQuestions?.length) {
-        lines.push(`  Open Questions / Blockers: ${session.openQuestions.join(" | ")}`);
+        lines.push(
+          `  Open Questions / Blockers: ${session.openQuestions.join(" | ")}`,
+        );
       }
       if (session.stoppingPoint) {
         lines.push(`  Stopping Point: ${session.stoppingPoint}`);
@@ -273,7 +319,9 @@ export function buildKnowledgeBaseContext(
       if (session.sources?.length) {
         lines.push("  Sources:");
         for (const src of session.sources) {
-          lines.push(`    - Source: "${src.title}" | url=${src.url} | sessionId=${session.id}`);
+          lines.push(
+            `    - Source: "${src.title}" | url=${src.url} | sessionId=${session.id}`,
+          );
           if (src.entries?.length) {
             lines.push(...formatEntriesForPrompt(src.entries, "      "));
           }
@@ -319,7 +367,9 @@ function parseIntelligenceOutput(rawText: string): IntelligenceAnswer {
       citations: Array.isArray(parsed.citations)
         ? parsed.citations.filter(
             (c): c is IntelligenceCitation =>
-              Boolean(c && typeof c === "object" && typeof c.title === "string"),
+              Boolean(
+                c && typeof c === "object" && typeof c.title === "string",
+              ),
           )
         : [],
       suggestedNextStep:
@@ -339,30 +389,197 @@ function parseIntelligenceOutput(rawText: string): IntelligenceAnswer {
   }
 }
 
-/** Query the entire knowledge base (tabs, groups, sessions, notes, decisions, blockers, reminders) using Gemini. */
+function isRetryableCapacityError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return (
+    msg.includes("503") ||
+    msg.includes("429") ||
+    msg.toLowerCase().includes("high demand") ||
+    msg.toLowerCase().includes("unavailable") ||
+    msg.toLowerCase().includes("rate limit")
+  );
+}
+
+/** Query OpenRouter chat completions endpoint. */
+export async function queryOpenRouter(
+  apiKey: string,
+  model: string,
+  userPrompt: string,
+): Promise<{ text: string; modelUsed: string }> {
+  const targetModel = model.trim() || DEFAULT_OPENROUTER_MODEL;
+  const referer =
+    typeof window !== "undefined" && window.location?.origin
+      ? window.location.origin
+      : "https://research-brain.extension";
+
+  const makeRequest = async (includeJsonFormat: boolean) => {
+    const body: Record<string, unknown> = {
+      model: targetModel,
+      messages: [
+        { role: "system", content: SYSTEM_INSTRUCTION },
+        { role: "user", content: userPrompt },
+      ],
+    };
+    if (includeJsonFormat) {
+      body.response_format = { type: "json_object" };
+    }
+
+    const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "HTTP-Referer": referer,
+        "X-Title": "Research Brain",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(body),
+    });
+
+    const data = await res.json().catch(() => ({}));
+    return { res, data };
+  };
+
+  let { res, data } = await makeRequest(true);
+
+  // Some OpenRouter models reject response_format: json_object; retry once without it
+  if (
+    !res.ok &&
+    res.status === 400 &&
+    JSON.stringify(data).toLowerCase().includes("response_format")
+  ) {
+    ({ res, data } = await makeRequest(false));
+  }
+
+  if (!res.ok) {
+    const errMsg =
+      data?.error?.message ||
+      data?.message ||
+      `OpenRouter error (${res.status})`;
+    throw new Error(`OpenRouter (${res.status}): ${errMsg}`);
+  }
+
+  const rawContent = data?.choices?.[0]?.message?.content;
+  let text = "";
+  if (typeof rawContent === "string") {
+    text = rawContent;
+  } else if (Array.isArray(rawContent)) {
+    text = rawContent
+      .map((part: { text?: string }) =>
+        typeof part?.text === "string" ? part.text : "",
+      )
+      .join("");
+  }
+
+  if (!text.trim()) {
+    throw new Error("OpenRouter returned an empty response.");
+  }
+
+  return { text, modelUsed: data?.model || targetModel };
+}
+
+/** Query Gemini Interactions API with automatic fallback on 503/429 demand spikes. */
+async function queryGeminiWithFallback(
+  apiKey: string,
+  primaryModel: string,
+  userPrompt: string,
+): Promise<{ text: string; modelUsed: string }> {
+  const ai = new GoogleGenAI({ apiKey });
+  const candidateModels = Array.from(
+    new Set([primaryModel.trim() || DEFAULT_GEMINI_MODEL, ...GEMINI_FALLBACK_MODELS]),
+  );
+
+  let lastError: unknown = null;
+  for (let i = 0; i < candidateModels.length; i++) {
+    const model = candidateModels[i];
+    try {
+      const interaction = await ai.interactions.create({
+        model,
+        system_instruction: SYSTEM_INSTRUCTION,
+        input: userPrompt,
+        response_format: {
+          type: "text",
+          mime_type: "application/json",
+          schema: INTELLIGENCE_RESPONSE_SCHEMA,
+        },
+        store: false,
+      });
+      const text = interaction.output_text ?? "";
+      if (!text) {
+        throw new Error(`Gemini (${model}) returned an empty response.`);
+      }
+      return { text, modelUsed: model };
+    } catch (err: unknown) {
+      lastError = err;
+      if (isRetryableCapacityError(err) && i < candidateModels.length - 1) {
+        continue;
+      }
+      throw err;
+    }
+  }
+
+  throw lastError instanceof Error
+    ? lastError
+    : new Error("Gemini request failed.");
+}
+
+/** Query the entire knowledge base using the active provider (OpenRouter or Gemini). */
 export async function queryKnowledgeBase(
   query: string,
-  explicitApiKey?: string | null,
+  overrides?: IntelligenceQueryOverrides | string | null,
 ): Promise<IntelligenceAnswer> {
   const trimmedQuery = query.trim();
   if (!trimmedQuery) {
     throw new Error("Please enter a question to query your knowledge base.");
   }
 
-  const [storedKey, tabGroups, sessions, reminders] = await Promise.all([
-    explicitApiKey !== undefined ? Promise.resolve(explicitApiKey) : storage.get("geminiApiKey"),
-    storage.get("tabGroups"),
-    storage.get("sessions"),
-    storage.get("reminders"),
-  ]);
+  const normalizedOverrides: IntelligenceQueryOverrides =
+    typeof overrides === "string"
+      ? { provider: "gemini", geminiApiKey: overrides }
+      : overrides == null
+        ? {}
+        : overrides;
 
-  const apiKey = (storedKey || "").trim();
-  if (!apiKey) {
-    throw new MissingApiKeyError();
+  const all = await storage.getAll();
+  const configuredProvider: AiProvider =
+    normalizedOverrides.provider ?? all.aiProvider ?? "openrouter";
+  const openRouterKey = (
+    normalizedOverrides.openRouterApiKey !== undefined
+      ? normalizedOverrides.openRouterApiKey
+      : all.openRouterApiKey || ""
+  )?.trim() || "";
+  const openRouterModel =
+    normalizedOverrides.openRouterModel ??
+    all.openRouterModel ??
+    DEFAULT_OPENROUTER_MODEL;
+  const geminiKey = (
+    normalizedOverrides.geminiApiKey !== undefined
+      ? normalizedOverrides.geminiApiKey
+      : all.geminiApiKey || ""
+  )?.trim() || "";
+  const geminiModel =
+    normalizedOverrides.geminiModel ??
+    all.geminiModel ??
+    DEFAULT_GEMINI_MODEL;
+
+  // Determine effective provider & fallback availability
+  let activeProvider: AiProvider = configuredProvider;
+  if (activeProvider === "openrouter" && !openRouterKey && geminiKey) {
+    activeProvider = "gemini";
+  } else if (activeProvider === "gemini" && !geminiKey && openRouterKey) {
+    activeProvider = "openrouter";
+  }
+
+  if (activeProvider === "openrouter" && !openRouterKey) {
+    throw new MissingApiKeyError("openrouter");
+  }
+  if (activeProvider === "gemini" && !geminiKey) {
+    throw new MissingApiKeyError("gemini");
   }
 
   const hasAnyData =
-    tabGroups.length > 0 || sessions.length > 0 || reminders.length > 0;
+    all.tabGroups.length > 0 ||
+    all.sessions.length > 0 ||
+    all.reminders.length > 0;
   if (!hasAnyData) {
     return {
       answer:
@@ -376,31 +593,53 @@ export async function queryKnowledgeBase(
   }
 
   const contextText = buildKnowledgeBaseContext(
-    { tabGroups, sessions, reminders },
+    {
+      tabGroups: all.tabGroups,
+      sessions: all.sessions,
+      reminders: all.reminders,
+    },
     trimmedQuery,
   );
+  const userPrompt = `USER QUERY:\n${trimmedQuery}\n\nKNOWLEDGE BASE:\n${contextText}`;
 
-  const ai = new GoogleGenAI({ apiKey });
-  const interaction = await ai.interactions.create({
-    model: "gemini-4-hydrogen",
-    system_instruction:
-      "You are Research Brain's Intelligence Layer. Answer the user's question strictly using ONLY the provided knowledge base of captured tabs, tab groups, research sessions, decisions, notes, key learnings, open blockers/follow-ups, and scheduled reminders. " +
-      "Always include exact matching citations with exact titles, URLs, groupIds, or sessionIds from the context when relevant. " +
-      "Do not invent URLs, facts, or decisions that are not present in the context. " +
-      "If nothing in the knowledge base matches the query, set status to 'not_found' and state clearly what was searched.",
-    input: `USER QUERY:\n${trimmedQuery}\n\nKNOWLEDGE BASE:\n${contextText}`,
-    response_format: {
-      type: "text",
-      mime_type: "application/json",
-      schema: INTELLIGENCE_RESPONSE_SCHEMA,
-    },
-    store: false,
-  });
-
-  const text = interaction.output_text ?? "";
-  if (!text) {
-    throw new Error("Gemini returned an empty response.");
+  if (activeProvider === "openrouter") {
+    const { text, modelUsed } = await queryOpenRouter(
+      openRouterKey,
+      openRouterModel,
+      userPrompt,
+    );
+    return {
+      ...parseIntelligenceOutput(text),
+      providerUsed: "openrouter",
+      modelUsed,
+    };
   }
 
-  return parseIntelligenceOutput(text);
+  try {
+    const { text, modelUsed } = await queryGeminiWithFallback(
+      geminiKey,
+      geminiModel,
+      userPrompt,
+    );
+    return {
+      ...parseIntelligenceOutput(text),
+      providerUsed: "gemini",
+      modelUsed,
+    };
+  } catch (err: unknown) {
+    // If Gemini capacity fails and OpenRouter key is configured, fall back cleanly to OpenRouter
+    if (isRetryableCapacityError(err) && openRouterKey) {
+      const { text, modelUsed } = await queryOpenRouter(
+        openRouterKey,
+        openRouterModel,
+        userPrompt,
+      );
+      return {
+        ...parseIntelligenceOutput(text),
+        providerUsed: "openrouter",
+        modelUsed,
+      };
+    }
+    throw err;
+  }
 }

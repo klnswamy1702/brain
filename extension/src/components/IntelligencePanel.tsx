@@ -1,5 +1,7 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
+import type { AiProvider } from "../shared/types";
 import {
+  DEFAULT_OPENROUTER_MODEL,
   MissingApiKeyError,
   queryKnowledgeBase,
   type IntelligenceAnswer,
@@ -8,8 +10,16 @@ import {
 import { openTab } from "../shared/tabs";
 
 interface IntelligencePanelProps {
+  aiProvider: AiProvider;
+  openRouterApiKey: string | null;
+  openRouterModel: string;
   geminiApiKey: string | null;
-  onSaveApiKey: (key: string) => Promise<void>;
+  geminiModel: string;
+  onSaveProviderConfig: (config: {
+    aiProvider: AiProvider;
+    apiKey: string;
+    openRouterModel?: string;
+  }) => Promise<void>;
   onScheduleReminderForCitation?: (
     citation: IntelligenceCitation,
     defaultNote: string,
@@ -25,32 +35,80 @@ const EXAMPLE_QUERIES = [
 ];
 
 export function IntelligencePanel({
+  aiProvider,
+  openRouterApiKey,
+  openRouterModel,
   geminiApiKey,
-  onSaveApiKey,
+  geminiModel,
+  onSaveProviderConfig,
   onScheduleReminderForCitation,
   onOpenSession,
   compact = false,
 }: IntelligencePanelProps) {
   const [query, setQuery] = useState("");
+  const [setupProvider, setSetupProvider] = useState<AiProvider>(aiProvider);
   const [keyInput, setKeyInput] = useState("");
+  const [modelInput, setModelInput] = useState(
+    openRouterModel || DEFAULT_OPENROUTER_MODEL,
+  );
   const [isSavingKey, setIsSavingKey] = useState(false);
   const [isQuerying, setIsQuerying] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [needsKey, setNeedsKey] = useState(false);
+  const [showKeySetup, setShowKeySetup] = useState(false);
   const [result, setResult] = useState<IntelligenceAnswer | null>(null);
+
+  useEffect(() => {
+    setSetupProvider(aiProvider);
+  }, [aiProvider]);
+
+  useEffect(() => {
+    setModelInput(openRouterModel || DEFAULT_OPENROUTER_MODEL);
+  }, [openRouterModel]);
+
+  const hasOpenRouterKey = Boolean(openRouterApiKey && openRouterApiKey.trim());
+  const hasGeminiKey = Boolean(geminiApiKey && geminiApiKey.trim());
+  const activeKeyReady =
+    (aiProvider === "openrouter" && (hasOpenRouterKey || hasGeminiKey)) ||
+    (aiProvider === "gemini" && (hasGeminiKey || hasOpenRouterKey));
+
+  const effectiveProvider: AiProvider =
+    aiProvider === "openrouter"
+      ? hasOpenRouterKey
+        ? "openrouter"
+        : hasGeminiKey
+          ? "gemini"
+          : "openrouter"
+      : hasGeminiKey
+        ? "gemini"
+        : hasOpenRouterKey
+          ? "openrouter"
+          : "gemini";
+
+  const activeBadgeText = !activeKeyReady
+    ? "API Key Required"
+    : effectiveProvider === "openrouter"
+      ? `OpenRouter: ${openRouterModel || DEFAULT_OPENROUTER_MODEL}`
+      : `Gemini: ${geminiModel}`;
 
   const runQuery = async (textToRun: string) => {
     const trimmed = textToRun.trim();
     if (!trimmed) return;
     setIsQuerying(true);
     setError(null);
-    setNeedsKey(false);
     try {
-      const answer = await queryKnowledgeBase(trimmed, geminiApiKey);
+      const answer = await queryKnowledgeBase(trimmed, {
+        provider: aiProvider,
+        openRouterApiKey,
+        openRouterModel,
+        geminiApiKey,
+        geminiModel,
+      });
       setResult(answer);
+      setShowKeySetup(false);
     } catch (err: unknown) {
       if (err instanceof MissingApiKeyError) {
-        setNeedsKey(true);
+        setSetupProvider(err.provider);
+        setShowKeySetup(true);
       } else {
         setError(err instanceof Error ? err.message : String(err));
       }
@@ -64,22 +122,36 @@ export function IntelligencePanel({
     await runQuery(query);
   };
 
+  const handleKeyInputChange = (val: string) => {
+    setKeyInput(val);
+    if (val.trim().startsWith("sk-or-")) {
+      setSetupProvider("openrouter");
+    } else if (val.trim().startsWith("AIza")) {
+      setSetupProvider("gemini");
+    }
+  };
+
   const handleSaveInlineKey = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = keyInput.trim();
     if (!trimmed) return;
     setIsSavingKey(true);
     try {
-      await onSaveApiKey(trimmed);
+      await onSaveProviderConfig({
+        aiProvider: setupProvider,
+        apiKey: trimmed,
+        openRouterModel:
+          setupProvider === "openrouter"
+            ? modelInput.trim() || DEFAULT_OPENROUTER_MODEL
+            : undefined,
+      });
       setKeyInput("");
-      setNeedsKey(false);
+      setShowKeySetup(false);
       setError(null);
     } finally {
       setIsSavingKey(false);
     }
   };
-
-  const hasKey = Boolean(geminiApiKey && geminiApiKey.trim());
 
   return (
     <div
@@ -99,6 +171,7 @@ export function IntelligencePanel({
           alignItems: "center",
           justifyContent: "space-between",
           gap: 8,
+          flexWrap: "wrap",
         }}
       >
         <div>
@@ -116,17 +189,30 @@ export function IntelligencePanel({
           {!compact && (
             <p style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 2 }}>
               Query across all captured tabs, tab groups, sessions, notes,
-              decisions, and blockers with Gemini
+              decisions, and blockers
             </p>
           )}
         </div>
-        <span className={`badge ${hasKey ? "badge-success" : "badge-warning"}`}>
-          {hasKey ? "Gemini Connected" : "API Key Required"}
-        </span>
+        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+          <span
+            className={`badge ${activeKeyReady ? "badge-success" : "badge-warning"}`}
+          >
+            {activeBadgeText}
+          </span>
+          {activeKeyReady && (
+            <button
+              type="button"
+              className="btn-ghost btn-xs"
+              onClick={() => setShowKeySetup((v) => !v)}
+            >
+              {showKeySetup ? "Hide Key" : "Provider"}
+            </button>
+          )}
+        </div>
       </div>
 
-      {/* Inline API key setup when missing */}
-      {(!hasKey || needsKey) && (
+      {/* Inline API key & provider setup */}
+      {(!activeKeyReady || showKeySetup) && (
         <form
           onSubmit={handleSaveInlineKey}
           style={{
@@ -139,16 +225,67 @@ export function IntelligencePanel({
             gap: 8,
           }}
         >
-          <div style={{ fontSize: 12, color: "var(--text-secondary)", lineHeight: 1.45 }}>
-            Enter your Gemini API key to query your tabs, notes, and decisions.
-            It is stored locally in Chrome extension storage.
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 8,
+              flexWrap: "wrap",
+            }}
+          >
+            <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+              Choose AI provider & enter key (stored locally):
+            </div>
+            <div style={{ display: "flex", gap: 4 }}>
+              {(["openrouter", "gemini"] as const).map((p) => {
+                const selected = setupProvider === p;
+                return (
+                  <button
+                    key={p}
+                    type="button"
+                    className="btn-xs"
+                    onClick={() => setSetupProvider(p)}
+                    style={{
+                      borderRadius: "var(--radius-sm)",
+                      background: selected
+                        ? "var(--accent-subtle)"
+                        : "transparent",
+                      color: selected
+                        ? "var(--accent-hover)"
+                        : "var(--text-muted)",
+                      border: selected
+                        ? "1px solid var(--accent-subtle-border)"
+                        : "1px solid var(--border)",
+                    }}
+                  >
+                    {p === "openrouter" ? "OpenRouter" : "Gemini"}
+                  </button>
+                );
+              })}
+            </div>
           </div>
+
+          {setupProvider === "openrouter" && (
+            <input
+              type="text"
+              value={modelInput}
+              onChange={(e) => setModelInput(e.target.value)}
+              placeholder="OpenRouter model (e.g. openai/gpt-4o)"
+              style={{ fontSize: 12, padding: "6px 10px" }}
+            />
+          )}
+
           <div style={{ display: "flex", gap: 8 }}>
             <input
               type="password"
               value={keyInput}
-              onChange={(e) => setKeyInput(e.target.value)}
-              placeholder="Paste Gemini API key..."
+              onChange={(e) => handleKeyInputChange(e.target.value)}
+              placeholder={
+                setupProvider === "openrouter"
+                  ? "Paste OpenRouter API key (sk-or-...)..."
+                  : "Paste Gemini API key (AIza...)..."
+              }
               style={{ flex: 1, fontSize: 12, padding: "6px 10px" }}
             />
             <button
@@ -219,9 +356,26 @@ export function IntelligencePanel({
             border: "1px solid var(--danger-border)",
             color: "var(--danger-hover)",
             fontSize: 12,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 8,
+            flexWrap: "wrap",
           }}
         >
-          {error}
+          <span>{error}</span>
+          {!hasOpenRouterKey && (
+            <button
+              type="button"
+              className="btn-ghost btn-xs"
+              onClick={() => {
+                setSetupProvider("openrouter");
+                setShowKeySetup(true);
+              }}
+            >
+              Switch to OpenRouter
+            </button>
+          )}
         </div>
       )}
 
@@ -244,23 +398,29 @@ export function IntelligencePanel({
               alignItems: "center",
               justifyContent: "space-between",
               gap: 8,
+              flexWrap: "wrap",
             }}
           >
-            <span
-              className={`badge ${
-                result.status === "found"
-                  ? "badge-success"
+            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              <span
+                className={`badge ${
+                  result.status === "found"
+                    ? "badge-success"
+                    : result.status === "synthesized"
+                      ? "badge-accent"
+                      : "badge-neutral"
+                }`}
+              >
+                {result.status === "found"
+                  ? "Found in Knowledge Base"
                   : result.status === "synthesized"
-                    ? "badge-accent"
-                    : "badge-neutral"
-              }`}
-            >
-              {result.status === "found"
-                ? "Found in Knowledge Base"
-                : result.status === "synthesized"
-                  ? "Synthesized"
-                  : "Not Found"}
-            </span>
+                    ? "Synthesized"
+                    : "Not Found"}
+              </span>
+              {result.modelUsed && (
+                <span className="badge badge-neutral">{result.modelUsed}</span>
+              )}
+            </div>
             <button
               type="button"
               className="btn-ghost btn-xs"
@@ -348,7 +508,10 @@ export function IntelligencePanel({
                   >
                     <div style={{ minWidth: 0, flex: 1 }}>
                       <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                        <span className="badge badge-neutral" style={{ textTransform: "capitalize" }}>
+                        <span
+                          className="badge badge-neutral"
+                          style={{ textTransform: "capitalize" }}
+                        >
                           {cit.kind}
                         </span>
                         <span

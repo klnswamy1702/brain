@@ -3,6 +3,7 @@ import type {
   CapturedTab,
   CaptureEntry,
   CaptureEntryKind,
+  ImportanceLevel,
   ResearchSource,
   Session,
   TabGroup,
@@ -15,19 +16,33 @@ import {
   cleanTitle,
   deriveResearchState,
   extractDroppedTabs,
+  getCleanDomain,
   mergeSourcesIntoSession,
   normalizeTabUrl,
   type BrainDragPayload,
 } from "../shared/session-generator";
 import { createCaptureEntry, ENTRY_KIND_META } from "../shared/capture";
+import {
+  IMPORTANCE_LEVELS,
+  IMPORTANCE_META,
+  addOrAssignTabsToSessionGroup,
+  assignSourceToSessionGroup,
+  createSessionGroup,
+  deleteSessionGroup,
+  formatExpiryRemaining,
+  getSessionSources,
+  renameSessionGroup,
+} from "../shared/workspace";
 import { CaptureEntriesPanel } from "../components/CaptureEntriesPanel";
 import { ReminderModal, type ReminderTarget } from "../components/ReminderModal";
+import { TemporaryModal, type TemporaryModalTarget } from "../components/TemporaryModal";
 
 interface SessionDetailProps {
   session: Session;
   onBack: () => void;
   onUpdateSession: (updated: Session) => Promise<void>;
   onDeleteSession: (sessionId: string) => Promise<void>;
+  onRefresh?: () => Promise<void> | void;
 }
 
 export function SessionDetail({
@@ -35,6 +50,7 @@ export function SessionDetail({
   onBack,
   onUpdateSession,
   onDeleteSession,
+  onRefresh,
 }: SessionDetailProps) {
   // Ensure research state is derived for full fidelity
   const derivedState = deriveResearchState(session);
@@ -69,6 +85,18 @@ export function SessionDetail({
   );
   const [expandedSourceUrl, setExpandedSourceUrl] = useState<string | null>(null);
   const [reminderTarget, setReminderTarget] = useState<ReminderTarget | null>(null);
+  const [tempTarget, setTempTarget] = useState<TemporaryModalTarget | null>(null);
+
+  // Manual source regrouping state
+  const [showNewGroupForm, setShowNewGroupForm] = useState(false);
+  const [newGroupName, setNewGroupName] = useState("");
+  const [editingGroupId, setEditingGroupId] = useState<string | null>(null);
+  const [editingGroupTitle, setEditingGroupTitle] = useState("");
+  const [collapsedGroupIds, setCollapsedGroupIds] = useState<Set<string>>(
+    new Set(),
+  );
+  const [dragOverGroupKey, setDragOverGroupKey] = useState<string | null>(null);
+  const [draggingSourceUrl, setDraggingSourceUrl] = useState<string | null>(null);
 
   // Sources search/filter
   const [sourceSearch, setSourceSearch] = useState("");
@@ -105,15 +133,168 @@ export function SessionDetail({
     }
   }, [showAddTabsPanel, loadAvailableTabs]);
 
-  const sources: ResearchSource[] =
-    session.sources && session.sources.length > 0
-      ? session.sources
-      : session.tabs?.map((t) => ({
-          title: t.title,
-          url: t.url,
-          domain: new URL(t.url).hostname.replace(/^www\./, ""),
-          capturedAt: session.createdAt,
-        })) ?? [];
+  const sources: ResearchSource[] = getSessionSources(session);
+  const sourceGroups = session.sourceGroups ?? [];
+
+  const getCurrentSnapshot = (): Session => ({
+    ...session,
+    title,
+    objective,
+    summary,
+    sources,
+    sourceGroups,
+    keyLearnings: learnings,
+    insights,
+    openQuestions: unresolved,
+    entries: sessionEntries,
+    stoppingPoint,
+  });
+
+  const handleToggleSourcePendingTask = async (sourceUrl: string) => {
+    let added = false;
+    const nextSources = sources.map((s) => {
+      if (s.url !== sourceUrl) return s;
+      if (s.pendingTask) {
+        added = false;
+        return { ...s, pendingTask: undefined };
+      }
+      added = true;
+      return {
+        ...s,
+        pendingTask: { addedAt: Date.now(), done: false },
+      };
+    });
+    await saveChanges({ sources: nextSources });
+    setFeedback(
+      added
+        ? "✓ Added tab to Pending Tasks."
+        : "Removed tab from Pending Tasks.",
+    );
+    setTimeout(() => setFeedback(null), 3000);
+  };
+
+  const handleChangeSourceImportance = async (
+    sourceUrl: string,
+    importance?: ImportanceLevel,
+  ) => {
+    const nextSources = sources.map((s) =>
+      s.url === sourceUrl ? { ...s, importance } : s,
+    );
+    await saveChanges({ sources: nextSources });
+  };
+
+  const handleCreateManualGroup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newGroupName.trim()) return;
+    const updated = createSessionGroup(getCurrentSnapshot(), newGroupName);
+    await onUpdateSession(updated);
+    setNewGroupName("");
+    setShowNewGroupForm(false);
+    setFeedback("✓ Created session tab group.");
+    setTimeout(() => setFeedback(null), 3000);
+  };
+
+  const handleRenameManualGroup = async (groupId: string) => {
+    if (!editingGroupTitle.trim()) return;
+    const updated = renameSessionGroup(
+      getCurrentSnapshot(),
+      groupId,
+      editingGroupTitle,
+    );
+    await onUpdateSession(updated);
+    setEditingGroupId(null);
+    setEditingGroupTitle("");
+  };
+
+  const handleDeleteManualGroup = async (groupId: string) => {
+    const updated = deleteSessionGroup(getCurrentSnapshot(), groupId, false);
+    await onUpdateSession(updated);
+    setFeedback("Group removed - tabs moved to Ungrouped.");
+    setTimeout(() => setFeedback(null), 3000);
+  };
+
+  const handleMoveSourceToGroup = async (
+    sourceUrl: string,
+    targetGroupId?: string,
+    insertBeforeUrl?: string,
+  ) => {
+    const updated = assignSourceToSessionGroup(
+      getCurrentSnapshot(),
+      sourceUrl,
+      targetGroupId,
+      insertBeforeUrl,
+    );
+    await onUpdateSession(updated);
+  };
+
+  const handleDropOnGroupContainer = async (
+    dataTransfer: DataTransfer,
+    targetGroupId?: string,
+    insertBeforeUrl?: string,
+  ) => {
+    setDragOverGroupKey(null);
+    setIsDragOverSources(false);
+    setDraggingSourceUrl(null);
+
+    const rawBrain = dataTransfer.getData(BRAIN_DRAG_MIME);
+    if (rawBrain) {
+      try {
+        const parsed = JSON.parse(rawBrain) as BrainDragPayload;
+        if (
+          parsed.kind === "session-source" &&
+          parsed.sessionId === session.id &&
+          parsed.url
+        ) {
+          await handleMoveSourceToGroup(
+            parsed.url,
+            targetGroupId,
+            insertBeforeUrl,
+          );
+          const groupLabel =
+            sourceGroups.find((sg) => sg.id === targetGroupId)?.title ??
+            "Ungrouped";
+          setFeedback(`✓ Moved tab to "${groupLabel}".`);
+          setTimeout(() => setFeedback(null), 2500);
+          return;
+        }
+      } catch {
+        // fall through
+      }
+    }
+
+    const { tabs, entries } = extractDroppedTabs(dataTransfer);
+    if (tabs.length === 0) {
+      setFeedback("Drop a tab, tab group, or http(s) URL here.");
+      setTimeout(() => setFeedback(null), 3000);
+      return;
+    }
+
+    const { session: merged, addedCount } = addOrAssignTabsToSessionGroup(
+      getCurrentSnapshot(),
+      tabs,
+      entries,
+      targetGroupId,
+    );
+    setLearnings(merged.keyLearnings ?? learnings);
+    setUnresolved(merged.openQuestions ?? unresolved);
+    setSessionEntries(merged.entries ?? sessionEntries);
+    await onUpdateSession(merged);
+    setFeedback(
+      addedCount > 0
+        ? `✓ Added ${addedCount} tab${addedCount === 1 ? "" : "s"}.`
+        : "Updated tab group assignment.",
+    );
+    setTimeout(() => setFeedback(null), 3000);
+  };
+
+  const toggleCollapseGroup = (groupId: string) => {
+    setCollapsedGroupIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(groupId)) next.delete(groupId);
+      else next.add(groupId);
+      return next;
+    });
+  };
 
   const tabCount = session.tabCount || sources.length;
 
@@ -1052,14 +1233,23 @@ export function SessionDetail({
             </span>
           </div>
 
-          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
             <input
               type="text"
               value={sourceSearch}
               onChange={(e) => setSourceSearch(e.target.value)}
               placeholder="Filter sources..."
-              style={{ fontSize: 12, padding: "5px 10px", width: 180 }}
+              style={{ fontSize: 12, padding: "5px 10px", width: 170 }}
             />
+            <button
+              type="button"
+              className="btn-ghost"
+              onClick={() => setShowNewGroupForm((v) => !v)}
+              style={{ fontSize: 12, padding: "5px 12px" }}
+              title="Create a manual group to organize session tabs"
+            >
+              + New Group
+            </button>
             <button
               className="btn-primary"
               onClick={() => setShowAddTabsPanel((v) => !v)}
@@ -1077,6 +1267,45 @@ export function SessionDetail({
             </button>
           </div>
         </div>
+
+        {/* Inline Manual Group Creator */}
+        {showNewGroupForm && (
+          <form
+            onSubmit={handleCreateManualGroup}
+            style={{
+              display: "flex",
+              gap: 8,
+              alignItems: "center",
+              marginBottom: 14,
+              padding: "10px 12px",
+              background: "var(--bg-primary)",
+              border: "1px solid var(--border)",
+              borderRadius: "var(--radius)",
+            }}
+          >
+            <input
+              type="text"
+              value={newGroupName}
+              onChange={(e) => setNewGroupName(e.target.value)}
+              placeholder="New group name (e.g. Benchmarks, Core Docs, Pricing)..."
+              autoFocus
+              style={{ flex: 1, fontSize: 12, padding: "6px 10px" }}
+            />
+            <button type="submit" className="btn-primary btn-sm">
+              Create Group
+            </button>
+            <button
+              type="button"
+              className="btn-ghost btn-sm"
+              onClick={() => {
+                setShowNewGroupForm(false);
+                setNewGroupName("");
+              }}
+            >
+              Cancel
+            </button>
+          </form>
+        )}
 
         {/* Add New or Existing Tabs Panel */}
         {showAddTabsPanel && (
@@ -1479,222 +1708,667 @@ export function SessionDetail({
           </div>
         )}
 
-        {filteredSources.length === 0 ? (
-          <div
-            style={{
-              padding: "24px",
-              textAlign: "center",
-              color: "var(--text-muted)",
-              fontSize: 13,
-              border: isDragOverSources
-                ? "1px dashed var(--accent)"
-                : "1px dashed var(--border)",
-              borderRadius: "var(--radius)",
-            }}
-          >
-            {sourceSearch
-              ? "No matching sources found."
-              : isDragOverSources
-                ? "Release to add tab(s) to this session"
-                : "No sources captured in this session yet. Drag tabs/URLs here, pick existing tabs above, or add a new URL."}
-          </div>
-        ) : (
-          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-            {filteredSources.map((source, idx) => {
-              const sourceEntries = source.entries ?? [];
-              const isSourceExpanded = expandedSourceUrl === source.url;
-              return (
+        {(() => {
+          const renderSourceRow = (source: ResearchSource, idx: number) => {
+            const sourceEntries = source.entries ?? [];
+            const isSourceExpanded = expandedSourceUrl === source.url;
+            const isBeingDragged = draggingSourceUrl === source.url;
+            return (
+              <div
+                key={`${source.url}-${idx}`}
+                draggable
+                onDragStart={(e) => {
+                  e.stopPropagation();
+                  setDraggingSourceUrl(source.url);
+                  const payload: BrainDragPayload = {
+                    kind: "session-source",
+                    sessionId: session.id,
+                    url: source.url,
+                    source,
+                  };
+                  e.dataTransfer.setData(BRAIN_DRAG_MIME, JSON.stringify(payload));
+                  e.dataTransfer.setData("text/uri-list", source.url);
+                  e.dataTransfer.setData("text/plain", source.url);
+                  e.dataTransfer.effectAllowed = "copyMove";
+                }}
+                onDragEnd={() => {
+                  setDraggingSourceUrl(null);
+                  setDragOverGroupKey(null);
+                }}
+                onDragOver={(e) => {
+                  if (!draggingSourceUrl || draggingSourceUrl === source.url) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                }}
+                onDrop={(e) => {
+                  if (!draggingSourceUrl || draggingSourceUrl === source.url) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  void handleDropOnGroupContainer(
+                    e.dataTransfer,
+                    source.sessionGroupId,
+                    source.url,
+                  );
+                }}
+                style={{
+                  borderRadius: "var(--radius)",
+                  background: "var(--bg-primary)",
+                  border: "1px solid var(--border)",
+                  overflow: "hidden",
+                  opacity: isBeingDragged ? 0.55 : 1,
+                }}
+              >
                 <div
-                  key={idx}
                   style={{
-                    borderRadius: "var(--radius)",
+                    display: "flex",
+                    alignItems: "center",
+                    padding: "10px 14px",
+                    gap: 10,
+                    flexWrap: "wrap",
+                  }}
+                >
+                  <span
+                    style={{
+                      color: "var(--text-muted)",
+                      fontSize: 12,
+                      cursor: "grab",
+                      userSelect: "none",
+                      flexShrink: 0,
+                    }}
+                    title="Drag to reorder or move into another group"
+                  >
+                    ⋮⋮
+                  </span>
+
+                  {/* Favicon */}
+                  <img
+                    src={getFaviconUrl(source)}
+                    alt=""
+                    style={{
+                      width: 16,
+                      height: 16,
+                      borderRadius: 2,
+                      flexShrink: 0,
+                    }}
+                    onError={(e) => {
+                      (e.target as HTMLImageElement).style.display = "none";
+                    }}
+                  />
+
+                  {/* Title & URL */}
+                  <div style={{ flex: 1, minWidth: 180 }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                      <div
+                        style={{
+                          fontSize: 13,
+                          fontWeight: 600,
+                          color: "var(--text-primary)",
+                          whiteSpace: "nowrap",
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          cursor: "pointer",
+                          maxWidth: "100%",
+                        }}
+                        onClick={() => openTab(source.url)}
+                        title={source.title}
+                      >
+                        {cleanTitle(source.title) || source.title}
+                      </div>
+                      {source.importance && (
+                        <span
+                          className={`badge ${IMPORTANCE_META[source.importance].badgeClass}`}
+                        >
+                          {IMPORTANCE_META[source.importance].shortLabel}
+                        </span>
+                      )}
+                      {source.pendingTask && (
+                        <span
+                          className={`badge ${source.pendingTask.done ? "badge-success" : "badge-accent"}`}
+                        >
+                          {source.pendingTask.done ? "Task Done" : "Pending Task"}
+                        </span>
+                      )}
+                      {source.expiresAt && (
+                        <span className="badge badge-warning">
+                          Temp: {formatExpiryRemaining(source.expiresAt)}
+                        </span>
+                      )}
+                      {sourceEntries.length > 0 && (
+                        <span className="badge badge-accent">
+                          {sourceEntries.length} note{sourceEntries.length === 1 ? "" : "s"}
+                        </span>
+                      )}
+                    </div>
+                    <div
+                      style={{
+                        fontSize: 11,
+                        color: "var(--text-muted)",
+                        whiteSpace: "nowrap",
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        marginTop: 2,
+                      }}
+                    >
+                      <a
+                        href={source.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        style={{ color: "var(--text-muted)", textDecoration: "none" }}
+                        onClick={(e) => {
+                          e.preventDefault();
+                          openTab(source.url);
+                        }}
+                      >
+                        {source.url}
+                      </a>
+                    </div>
+                    {!isSourceExpanded && sourceEntries.length > 0 && (
+                      <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 6 }}>
+                        {sourceEntries.slice(0, 3).map((entry) => (
+                          <span
+                            key={entry.id}
+                            className={`badge ${ENTRY_KIND_META[entry.kind].badgeClass}`}
+                          >
+                            {ENTRY_KIND_META[entry.kind].shortLabel}: {entry.text.slice(0, 48)}
+                            {entry.text.length > 48 ? "..." : ""}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Domain Pill */}
+                  {(source.domain || getCleanDomain(source.url)) && (
+                    <span
+                      style={{
+                        background: "var(--bg-tertiary)",
+                        color: "var(--text-secondary)",
+                        fontSize: 11,
+                        padding: "2px 8px",
+                        borderRadius: 9999,
+                        flexShrink: 0,
+                      }}
+                    >
+                      {source.domain || getCleanDomain(source.url)}
+                    </span>
+                  )}
+
+                  {/* Source Actions */}
+                  <div style={{ display: "flex", gap: 5, flexShrink: 0, flexWrap: "wrap", alignItems: "center" }}>
+                    {sourceGroups.length > 0 && (
+                      <select
+                        aria-label="Move tab to session group"
+                        value={source.sessionGroupId ?? ""}
+                        onChange={(e) =>
+                          void handleMoveSourceToGroup(
+                            source.url,
+                            e.target.value || undefined,
+                          )
+                        }
+                        style={{
+                          width: "auto",
+                          padding: "3px 6px",
+                          fontSize: 11,
+                          borderRadius: "var(--radius)",
+                        }}
+                        title="Assign or move this tab to a manual group"
+                      >
+                        <option value="">Ungrouped</option>
+                        {sourceGroups.map((sg) => (
+                          <option key={sg.id} value={sg.id}>
+                            {sg.title}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+
+                    <select
+                      aria-label="Importance scale"
+                      value={source.importance ? String(source.importance) : ""}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        void handleChangeSourceImportance(
+                          source.url,
+                          val ? (Number(val) as ImportanceLevel) : undefined,
+                        );
+                      }}
+                      style={{
+                        width: "auto",
+                        padding: "3px 6px",
+                        fontSize: 11,
+                        borderRadius: "var(--radius)",
+                      }}
+                      title="Rate tab importance (1 Low to 5 Critical)"
+                    >
+                      <option value="">Imp: -</option>
+                      {IMPORTANCE_LEVELS.map((lvl) => (
+                        <option key={lvl} value={lvl}>
+                          {IMPORTANCE_META[lvl].shortLabel}
+                        </option>
+                      ))}
+                    </select>
+
+                    <button
+                      className="btn-ghost"
+                      onClick={() => void handleToggleSourcePendingTask(source.url)}
+                      style={{
+                        padding: "4px 8px",
+                        fontSize: 11,
+                        borderColor: source.pendingTask ? "var(--accent)" : undefined,
+                        color: source.pendingTask ? "var(--accent-hover)" : undefined,
+                      }}
+                      title={
+                        source.pendingTask
+                          ? "In Pending Tasks (click to remove)"
+                          : "Add as Pending Task to revisit in one place"
+                      }
+                    >
+                      {source.pendingTask ? "Pending" : "+ Task"}
+                    </button>
+
+                    <button
+                      className="btn-ghost"
+                      onClick={() =>
+                        setTempTarget({
+                          kind: "session-source",
+                          sessionId: session.id,
+                          url: source.url,
+                          title: source.title,
+                          currentExpiresAt: source.expiresAt,
+                        })
+                      }
+                      style={{
+                        padding: "4px 8px",
+                        fontSize: 11,
+                        borderColor: source.expiresAt
+                          ? "var(--warning-border)"
+                          : undefined,
+                        color: source.expiresAt ? "var(--warning)" : undefined,
+                      }}
+                      title="Mark tab as temporary research with auto-delete timeline"
+                    >
+                      Temp
+                    </button>
+
+                    <button
+                      className="btn-ghost"
+                      onClick={() =>
+                        setExpandedSourceUrl(isSourceExpanded ? null : source.url)
+                      }
+                      style={{ padding: "4px 10px", fontSize: 11 }}
+                    >
+                      {sourceEntries.length > 0
+                        ? `Notes (${sourceEntries.length})`
+                        : "+ Note"}
+                    </button>
+                    <button
+                      className="btn-ghost"
+                      onClick={() =>
+                        setReminderTarget({
+                          targetType: "tab",
+                          targetId: session.id,
+                          sessionId: session.id,
+                          tabUrl: source.url,
+                          title: source.title,
+                        })
+                      }
+                      style={{ padding: "4px 10px", fontSize: 11 }}
+                      title="Schedule reminder for this source"
+                    >
+                      Remind
+                    </button>
+                    <button
+                      className="btn-ghost"
+                      onClick={() => openTab(source.url)}
+                      style={{ padding: "4px 10px", fontSize: 11 }}
+                      title="Open source URL in new tab"
+                    >
+                      Open ↗
+                    </button>
+                    <button
+                      className="btn-ghost"
+                      onClick={() => void handleRemoveSource(source.url)}
+                      style={{
+                        padding: "4px 8px",
+                        fontSize: 11,
+                        color: "var(--danger)",
+                      }}
+                      title="Remove source from this session"
+                    >
+                      ×
+                    </button>
+                  </div>
+                </div>
+
+                {isSourceExpanded && (
+                  <div
+                    style={{
+                      borderTop: "1px solid var(--border)",
+                      padding: "10px 14px",
+                      background: "var(--bg-secondary)",
+                    }}
+                  >
+                    <CaptureEntriesPanel
+                      compact
+                      entries={sourceEntries}
+                      onAdd={(kind, text) =>
+                        handleAddSourceEntry(source.url, kind, text)
+                      }
+                      onToggleResolved={(entryId) =>
+                        handleToggleSourceEntryResolved(source.url, entryId)
+                      }
+                      onDelete={(entryId) =>
+                        handleDeleteSourceEntry(source.url, entryId)
+                      }
+                      emptyMessage="Add decisions, notes, learnings, or blockers for this source."
+                    />
+                  </div>
+                )}
+              </div>
+            );
+          };
+
+          if (filteredSources.length === 0 && sourceGroups.length === 0) {
+            return (
+              <div
+                style={{
+                  padding: "24px",
+                  textAlign: "center",
+                  color: "var(--text-muted)",
+                  fontSize: 13,
+                  border: isDragOverSources
+                    ? "1px dashed var(--accent)"
+                    : "1px dashed var(--border)",
+                  borderRadius: "var(--radius)",
+                }}
+              >
+                {sourceSearch
+                  ? "No matching sources found."
+                  : isDragOverSources
+                    ? "Release to add tab(s) to this session"
+                    : "No sources captured in this session yet. Drag tabs/URLs here, pick existing tabs above, or add a new URL."}
+              </div>
+            );
+          }
+
+          if (sourceGroups.length === 0) {
+            return (
+              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                {filteredSources.map((source, idx) => renderSourceRow(source, idx))}
+              </div>
+            );
+          }
+
+          const validGroupIds = new Set(sourceGroups.map((sg) => sg.id));
+          const ungroupedSources = filteredSources.filter(
+            (s) => !s.sessionGroupId || !validGroupIds.has(s.sessionGroupId),
+          );
+
+          return (
+            <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+              {sourceGroups.map((sg) => {
+                const groupSources = filteredSources.filter(
+                  (s) => s.sessionGroupId === sg.id,
+                );
+                if (sourceSearch.trim() && groupSources.length === 0) return null;
+                const isCollapsed = collapsedGroupIds.has(sg.id);
+                const isDropOver = dragOverGroupKey === sg.id;
+
+                return (
+                  <div
+                    key={sg.id}
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      if (dragOverGroupKey !== sg.id) setDragOverGroupKey(sg.id);
+                    }}
+                    onDragLeave={(e) => {
+                      if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+                        setDragOverGroupKey(null);
+                      }
+                    }}
+                    onDrop={(e) => {
+                      void handleDropOnGroupContainer(e.dataTransfer, sg.id);
+                    }}
+                    style={{
+                      background: "var(--bg-primary)",
+                      border: isDropOver
+                        ? "1px solid var(--accent)"
+                        : "1px solid var(--border)",
+                      borderRadius: "var(--radius)",
+                      overflow: "hidden",
+                      transition: "border-color 150ms ease",
+                    }}
+                  >
+                    <div
+                      style={{
+                        padding: "10px 14px",
+                        background: "var(--bg-tertiary)",
+                        borderBottom: isCollapsed
+                          ? "none"
+                          : "1px solid var(--border)",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 10,
+                        flexWrap: "wrap",
+                      }}
+                    >
+                      <div style={{ display: "flex", alignItems: "center", gap: 8, flex: 1, minWidth: 160 }}>
+                        <button
+                          type="button"
+                          onClick={() => toggleCollapseGroup(sg.id)}
+                          style={{
+                            background: "transparent",
+                            padding: "2px 4px",
+                            fontSize: 11,
+                            color: "var(--text-secondary)",
+                          }}
+                        >
+                          {isCollapsed ? "▶" : "▼"}
+                        </button>
+
+                        {editingGroupId === sg.id ? (
+                          <form
+                            onSubmit={(e) => {
+                              e.preventDefault();
+                              void handleRenameManualGroup(sg.id);
+                            }}
+                            style={{ display: "flex", gap: 6, flex: 1 }}
+                          >
+                            <input
+                              type="text"
+                              value={editingGroupTitle}
+                              onChange={(e) => setEditingGroupTitle(e.target.value)}
+                              autoFocus
+                              style={{ fontSize: 12, padding: "4px 8px" }}
+                            />
+                            <button type="submit" className="btn-primary btn-xs">
+                              Save
+                            </button>
+                            <button
+                              type="button"
+                              className="btn-ghost btn-xs"
+                              onClick={() => setEditingGroupId(null)}
+                            >
+                              Cancel
+                            </button>
+                          </form>
+                        ) : (
+                          <>
+                            <span style={{ fontSize: 13, fontWeight: 700, color: "var(--text-primary)" }}>
+                              {sg.title}
+                            </span>
+                            <span className="badge badge-neutral">
+                              {groupSources.length}
+                            </span>
+                            {sg.expiresAt && (
+                              <span className="badge badge-warning">
+                                Temp: {formatExpiryRemaining(sg.expiresAt)}
+                              </span>
+                            )}
+                          </>
+                        )}
+                      </div>
+
+                      <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                        {groupSources.length > 0 && (
+                          <button
+                            type="button"
+                            className="btn-ghost btn-xs"
+                            onClick={() => void openTabs(groupSources.map((s) => s.url))}
+                          >
+                            Open Group
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="btn-ghost btn-xs"
+                          onClick={() =>
+                            setTempTarget({
+                              kind: "session-group",
+                              sessionId: session.id,
+                              sessionGroupId: sg.id,
+                              title: sg.title,
+                              tabCount: groupSources.length,
+                              currentExpiresAt: sg.expiresAt,
+                            })
+                          }
+                          style={{
+                            borderColor: sg.expiresAt
+                              ? "var(--warning-border)"
+                              : undefined,
+                            color: sg.expiresAt ? "var(--warning)" : undefined,
+                          }}
+                          title="Mark entire session group as temporary research with auto-delete timer"
+                        >
+                          {sg.expiresAt ? "Temp Timer" : "Temp"}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn-ghost btn-xs"
+                          onClick={() => {
+                            setEditingGroupId(sg.id);
+                            setEditingGroupTitle(sg.title);
+                          }}
+                        >
+                          Rename
+                        </button>
+                        <button
+                          type="button"
+                          className="btn-ghost btn-xs"
+                          onClick={() => void handleDeleteManualGroup(sg.id)}
+                          style={{ color: "var(--danger)" }}
+                          title="Delete group and move tabs back to Ungrouped"
+                        >
+                          Ungroup
+                        </button>
+                      </div>
+                    </div>
+
+                    {!isCollapsed && (
+                      <div style={{ padding: 10, display: "flex", flexDirection: "column", gap: 8 }}>
+                        {groupSources.length === 0 ? (
+                          <div
+                            style={{
+                              padding: "14px",
+                              textAlign: "center",
+                              fontSize: 12,
+                              color: "var(--text-muted)",
+                              border: "1px dashed var(--border)",
+                              borderRadius: "var(--radius-sm)",
+                            }}
+                          >
+                            Drag tabs here or use the Move selector on any tab to place it in "{sg.title}".
+                          </div>
+                        ) : (
+                          groupSources.map((source, idx) =>
+                            renderSourceRow(source, idx),
+                          )
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+
+              {/* Ungrouped Drop Container */}
+              {(ungroupedSources.length > 0 || draggingSourceUrl) && (
+                <div
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (dragOverGroupKey !== "ungrouped") {
+                      setDragOverGroupKey("ungrouped");
+                    }
+                  }}
+                  onDragLeave={(e) => {
+                    if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+                      setDragOverGroupKey(null);
+                    }
+                  }}
+                  onDrop={(e) => {
+                    void handleDropOnGroupContainer(e.dataTransfer, undefined);
+                  }}
+                  style={{
                     background: "var(--bg-primary)",
-                    border: "1px solid var(--border)",
-                    overflow: "hidden",
+                    border:
+                      dragOverGroupKey === "ungrouped"
+                        ? "1px solid var(--accent)"
+                        : "1px solid var(--border)",
+                    borderRadius: "var(--radius)",
+                    padding: 10,
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 8,
                   }}
                 >
                   <div
                     style={{
                       display: "flex",
                       alignItems: "center",
-                      padding: "10px 14px",
-                      gap: 12,
+                      gap: 8,
+                      padding: "2px 4px",
                     }}
                   >
-                    {/* Favicon */}
-                    <img
-                      src={getFaviconUrl(source)}
-                      alt=""
+                    <span
                       style={{
-                        width: 16,
-                        height: 16,
-                        borderRadius: 2,
-                        flexShrink: 0,
-                      }}
-                      onError={(e) => {
-                        (e.target as HTMLImageElement).style.display = "none";
-                      }}
-                    />
-
-                    {/* Title & URL */}
-                    <div style={{ flex: 1, minWidth: 0 }}>
-                      <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                        <div
-                          style={{
-                            fontSize: 13,
-                            fontWeight: 600,
-                            color: "var(--text-primary)",
-                            whiteSpace: "nowrap",
-                            overflow: "hidden",
-                            textOverflow: "ellipsis",
-                            cursor: "pointer",
-                          }}
-                          onClick={() => openTab(source.url)}
-                          title={source.title}
-                        >
-                          {cleanTitle(source.title) || source.title}
-                        </div>
-                        {sourceEntries.length > 0 && (
-                          <span className="badge badge-accent">
-                            {sourceEntries.length} note{sourceEntries.length === 1 ? "" : "s"}
-                          </span>
-                        )}
-                      </div>
-                      <div
-                        style={{
-                          fontSize: 11,
-                          color: "var(--text-muted)",
-                          whiteSpace: "nowrap",
-                          overflow: "hidden",
-                          textOverflow: "ellipsis",
-                          marginTop: 2,
-                        }}
-                      >
-                        <a
-                          href={source.url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          style={{ color: "var(--text-muted)", textDecoration: "none" }}
-                          onClick={(e) => {
-                            e.preventDefault();
-                            openTab(source.url);
-                          }}
-                        >
-                          {source.url}
-                        </a>
-                      </div>
-                      {!isSourceExpanded && sourceEntries.length > 0 && (
-                        <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 6 }}>
-                          {sourceEntries.slice(0, 3).map((entry) => (
-                            <span
-                              key={entry.id}
-                              className={`badge ${ENTRY_KIND_META[entry.kind].badgeClass}`}
-                            >
-                              {ENTRY_KIND_META[entry.kind].shortLabel}: {entry.text.slice(0, 48)}
-                              {entry.text.length > 48 ? "..." : ""}
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Domain Pill */}
-                    {source.domain && (
-                      <span
-                        style={{
-                          background: "var(--bg-tertiary)",
-                          color: "var(--text-secondary)",
-                          fontSize: 11,
-                          padding: "2px 8px",
-                          borderRadius: 9999,
-                          flexShrink: 0,
-                        }}
-                      >
-                        {source.domain}
-                      </span>
-                    )}
-
-                    {/* Source Actions */}
-                    <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
-                      <button
-                        className="btn-ghost"
-                        onClick={() =>
-                          setExpandedSourceUrl(isSourceExpanded ? null : source.url)
-                        }
-                        style={{ padding: "4px 10px", fontSize: 11 }}
-                      >
-                        {sourceEntries.length > 0
-                          ? `Notes (${sourceEntries.length})`
-                          : "+ Note"}
-                      </button>
-                      <button
-                        className="btn-ghost"
-                        onClick={() =>
-                          setReminderTarget({
-                            targetType: "tab",
-                            targetId: session.id,
-                            sessionId: session.id,
-                            tabUrl: source.url,
-                            title: source.title,
-                          })
-                        }
-                        style={{ padding: "4px 10px", fontSize: 11 }}
-                        title="Schedule reminder for this source"
-                      >
-                        Remind
-                      </button>
-                      <button
-                        className="btn-ghost"
-                        onClick={() => openTab(source.url)}
-                        style={{ padding: "4px 10px", fontSize: 11 }}
-                        title="Open source URL in new tab"
-                      >
-                        Open ↗
-                      </button>
-                      <button
-                        className="btn-ghost"
-                        onClick={() => void handleRemoveSource(source.url)}
-                        style={{
-                          padding: "4px 8px",
-                          fontSize: 11,
-                          color: "var(--danger)",
-                        }}
-                        title="Remove source from this session"
-                      >
-                        ×
-                      </button>
-                    </div>
-                  </div>
-
-                  {isSourceExpanded && (
-                    <div
-                      style={{
-                        borderTop: "1px solid var(--border)",
-                        padding: "10px 14px",
-                        background: "var(--bg-secondary)",
+                        fontSize: 12,
+                        fontWeight: 700,
+                        textTransform: "uppercase",
+                        letterSpacing: "0.5px",
+                        color: "var(--text-secondary)",
                       }}
                     >
-                      <CaptureEntriesPanel
-                        compact
-                        entries={sourceEntries}
-                        onAdd={(kind, text) =>
-                          handleAddSourceEntry(source.url, kind, text)
-                        }
-                        onToggleResolved={(entryId) =>
-                          handleToggleSourceEntryResolved(source.url, entryId)
-                        }
-                        onDelete={(entryId) =>
-                          handleDeleteSourceEntry(source.url, entryId)
-                        }
-                        emptyMessage="Add decisions, notes, learnings, or blockers for this source."
-                      />
+                      Ungrouped Tabs
+                    </span>
+                    <span className="badge badge-neutral">
+                      {ungroupedSources.length}
+                    </span>
+                  </div>
+                  {ungroupedSources.length === 0 ? (
+                    <div
+                      style={{
+                        padding: 12,
+                        textAlign: "center",
+                        fontSize: 12,
+                        color: "var(--text-muted)",
+                        border: "1px dashed var(--border)",
+                        borderRadius: "var(--radius-sm)",
+                      }}
+                    >
+                      Drop here to move tab back to Ungrouped
                     </div>
+                  ) : (
+                    ungroupedSources.map((source, idx) =>
+                      renderSourceRow(source, idx),
+                    )
                   )}
                 </div>
-              );
-            })}
-          </div>
-        )}
+              )}
+            </div>
+          );
+        })()}
       </section>
 
       <ReminderModal
@@ -1702,6 +2376,20 @@ export function SessionDetail({
         onClose={() => setReminderTarget(null)}
         onScheduled={() => {
           setFeedback("✓ Reminder scheduled.");
+          setTimeout(() => setFeedback(null), 3000);
+        }}
+      />
+
+      <TemporaryModal
+        target={tempTarget}
+        onClose={() => setTempTarget(null)}
+        onUpdated={(expiresAt) => {
+          if (onRefresh) void onRefresh();
+          setFeedback(
+            expiresAt
+              ? "✓ Temporary research timer set."
+              : "Temporary timer cleared - kept permanently.",
+          );
           setTimeout(() => setFeedback(null), 3000);
         }}
       />

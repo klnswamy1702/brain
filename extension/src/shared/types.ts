@@ -1,6 +1,17 @@
 /** Category of a captured research annotation. */
 export type CaptureEntryKind = "decision" | "note" | "learning" | "blocker";
 
+/** 1 (Low) to 5 (Critical) importance scale for tabs and sources. */
+export type ImportanceLevel = 1 | 2 | 3 | 4 | 5;
+
+/** Pending task status attached to a tab for revisiting in one place. */
+export interface PendingTaskMeta {
+  addedAt: number;
+  note?: string;
+  done?: boolean;
+  doneAt?: number;
+}
+
 /** A decision, note, key learning, or blocker/follow-up attached to a tab, group, or session. */
 export interface CaptureEntry {
   id: string;
@@ -24,6 +35,12 @@ export interface CapturedTab {
   capturedAt: number;
   /** Decisions, notes, learnings, and blockers attached to this tab. */
   entries?: CaptureEntry[];
+  /** Pending follow-up task marker for revisiting this tab. */
+  pendingTask?: PendingTaskMeta;
+  /** User-assigned importance level on a 1-5 scale. */
+  importance?: ImportanceLevel;
+  /** Optional temporary research expiration timestamp (epoch ms). */
+  expiresAt?: number;
 }
 
 /** Legacy slim tab reference (kept for backward compat with existing sessions). */
@@ -46,6 +63,17 @@ export interface TabGroup {
   autoCaptureDate?: string;
   /** Group-level decisions, notes, learnings, and blockers/follow-ups. */
   entries?: CaptureEntry[];
+  /** Optional temporary research expiration timestamp (epoch ms) deleting group + tabs. */
+  expiresAt?: number;
+}
+
+/** Manual group created inside a Research Session to organize session tabs. */
+export interface SessionTabGroup {
+  id: string;
+  title: string;
+  createdAt: number;
+  /** Optional temporary research expiration timestamp (epoch ms) deleting group + its tabs. */
+  expiresAt?: number;
 }
 
 /** A source/tab reference in a saved Research Session. */
@@ -57,6 +85,14 @@ export interface ResearchSource {
   capturedAt?: number;
   /** Annotations carried forward from the captured tab. */
   entries?: CaptureEntry[];
+  /** Optional manual group ID within a Session (SessionTabGroup.id). */
+  sessionGroupId?: string;
+  /** Pending follow-up task marker for revisiting this tab. */
+  pendingTask?: PendingTaskMeta;
+  /** User-assigned importance level on a 1-5 scale. */
+  importance?: ImportanceLevel;
+  /** Optional temporary research expiration timestamp (epoch ms). */
+  expiresAt?: number;
 }
 
 /** Structured research state (Feature 4: Session Detail & Research State). */
@@ -92,6 +128,8 @@ export interface Session {
   objective?: string;
   stoppingPoint?: string;
   researchState?: ResearchState;
+  /** Manual tab groups created within this session. */
+  sourceGroups?: SessionTabGroup[];
   /** Legacy tabs field */
   tabs?: TabInfo[];
 }
@@ -175,6 +213,7 @@ export type MessageAction =
   | "SET_AUTO_CAPTURE"
   | "LOG_ACTIVE_TAB"
   | "SYNC_REMINDERS"
+  | "SYNC_EXPIRY_ALARMS"
   | "SNOOZE_REMINDER"
   | "RESUME_REMINDER";
 

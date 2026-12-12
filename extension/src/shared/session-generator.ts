@@ -506,7 +506,7 @@ export function deriveResearchState(session: Partial<Session>): ResearchState {
  * and optional group-level capture entries.
  */
 export function generateResearchSessionDraft(
-  tabs: (CapturedTab | TabInfo)[],
+  tabs: (CapturedTab | ResearchSource | TabInfo)[],
   groupEntries: CaptureEntry[] = [],
 ): SessionDraft {
   const sources: ResearchSource[] = tabs.map((t) => ({
@@ -516,6 +516,11 @@ export function generateResearchSessionDraft(
     domain: getCleanDomain(t.url),
     capturedAt: "capturedAt" in t ? t.capturedAt : Date.now(),
     entries: "entries" in t && t.entries ? [...t.entries] : undefined,
+    pendingTask:
+      "pendingTask" in t && t.pendingTask ? { ...t.pendingTask } : undefined,
+    importance: "importance" in t ? t.importance : undefined,
+    expiresAt: "expiresAt" in t ? t.expiresAt : undefined,
+    sessionGroupId: "sessionGroupId" in t ? t.sessionGroupId : undefined,
   }));
 
   const tabEntries: CaptureEntry[] = [];
@@ -640,15 +645,33 @@ export function mergeSourcesIntoSession(
         capturedAt:
           "capturedAt" in tab && tab.capturedAt ? tab.capturedAt : Date.now(),
         entries: incomingEntries.length > 0 ? [...incomingEntries] : undefined,
+        pendingTask:
+          "pendingTask" in tab && tab.pendingTask
+            ? { ...tab.pendingTask }
+            : undefined,
+        importance: "importance" in tab ? tab.importance : undefined,
+        expiresAt: "expiresAt" in tab ? tab.expiresAt : undefined,
+        sessionGroupId: "sessionGroupId" in tab ? tab.sessionGroupId : undefined,
       };
       existingSources.push(normalizedSource);
       sourceMap.set(tab.url, normalizedSource);
       addedCount += 1;
-    } else if (incomingEntries.length > 0) {
-      const mergedEntryMap = new Map<string, CaptureEntry>();
-      for (const e of existing.entries ?? []) mergedEntryMap.set(e.id, e);
-      for (const e of incomingEntries) mergedEntryMap.set(e.id, e);
-      existing.entries = Array.from(mergedEntryMap.values());
+    } else {
+      if (incomingEntries.length > 0) {
+        const mergedEntryMap = new Map<string, CaptureEntry>();
+        for (const e of existing.entries ?? []) mergedEntryMap.set(e.id, e);
+        for (const e of incomingEntries) mergedEntryMap.set(e.id, e);
+        existing.entries = Array.from(mergedEntryMap.values());
+      }
+      if (!existing.pendingTask && "pendingTask" in tab && tab.pendingTask) {
+        existing.pendingTask = { ...tab.pendingTask };
+      }
+      if (!existing.importance && "importance" in tab && tab.importance) {
+        existing.importance = tab.importance;
+      }
+      if (!existing.expiresAt && "expiresAt" in tab && tab.expiresAt) {
+        existing.expiresAt = tab.expiresAt;
+      }
     }
   }
 
@@ -745,6 +768,12 @@ export const BRAIN_DRAG_MIME = "application/x-brain-tab";
 export type BrainDragPayload =
   | { kind: "tab"; tab: CapturedTab | ResearchSource }
   | {
+      kind: "session-source";
+      sessionId: string;
+      url: string;
+      source: ResearchSource;
+    }
+  | {
       kind: "group";
       groupId: string;
       title: string;
@@ -763,6 +792,9 @@ export function extractDroppedTabs(dataTransfer: DataTransfer): {
       const parsed = JSON.parse(rawBrain) as BrainDragPayload;
       if (parsed.kind === "tab" && parsed.tab?.url) {
         return { tabs: [parsed.tab], entries: [] };
+      }
+      if (parsed.kind === "session-source" && parsed.source?.url) {
+        return { tabs: [parsed.source], entries: [] };
       }
       if (parsed.kind === "group" && Array.isArray(parsed.tabs)) {
         return { tabs: parsed.tabs, entries: parsed.entries ?? [] };

@@ -166,6 +166,30 @@ function scoreTextOverlap(haystack: string, queryTerms: string[]): number {
   return score;
 }
 
+function formatTabMetaTags(
+  tab: {
+    pendingTask?: { done?: boolean; note?: string };
+    importance?: number;
+    expiresAt?: number;
+  },
+  extraGroupName?: string,
+): string {
+  const tags: string[] = [];
+  if (extraGroupName) tags.push(`group="${extraGroupName}"`);
+  if (tab.importance) tags.push(`importance=${tab.importance}/5`);
+  if (tab.pendingTask) {
+    const taskState = tab.pendingTask.done ? "done" : "pending";
+    const taskNote = tab.pendingTask.note ? `: "${tab.pendingTask.note}"` : "";
+    tags.push(`task=${taskState}${taskNote}`);
+  }
+  if (tab.expiresAt) {
+    tags.push(
+      `temporaryExpires=${new Date(tab.expiresAt).toLocaleString("en-US")}`,
+    );
+  }
+  return tags.length > 0 ? ` | ${tags.join(" | ")}` : "";
+}
+
 /** Build a structured, token-budgeted representation of the entire Research Brain knowledge base. */
 export function buildKnowledgeBaseContext(
   snapshot: KnowledgeBaseSnapshot,
@@ -241,7 +265,7 @@ export function buildKnowledgeBaseContext(
         lines.push("  Tabs:");
         for (const tab of group.tabs) {
           lines.push(
-            `    - Tab: "${tab.title}" | url=${tab.url} | groupId=${group.id}`,
+            `    - Tab: "${tab.title}" | url=${tab.url} | groupId=${group.id}${formatTabMetaTags(tab)}`,
           );
           if (tab.entries && tab.entries.length > 0) {
             lines.push(...formatEntriesForPrompt(tab.entries, "      "));
@@ -318,10 +342,16 @@ export function buildKnowledgeBaseContext(
         lines.push(...formatEntriesForPrompt(session.entries, "    "));
       }
       if (session.sources?.length) {
+        const groupMap = new Map(
+          (session.sourceGroups ?? []).map((sg) => [sg.id, sg.title]),
+        );
         lines.push("  Sources:");
         for (const src of session.sources) {
+          const groupTitle = src.sessionGroupId
+            ? groupMap.get(src.sessionGroupId)
+            : undefined;
           lines.push(
-            `    - Source: "${src.title}" | url=${src.url} | sessionId=${session.id}`,
+            `    - Source: "${src.title}" | url=${src.url} | sessionId=${session.id}${formatTabMetaTags(src, groupTitle)}`,
           );
           if (src.entries?.length) {
             lines.push(...formatEntriesForPrompt(src.entries, "      "));

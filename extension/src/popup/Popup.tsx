@@ -2,12 +2,19 @@ import { useState, useEffect, useCallback } from "react";
 import type {
   StatusResponse,
   CaptureResponse,
+  ImportanceLevel,
   TabGroup,
   CaptureEntryKind,
   ResearchReminder,
 } from "../shared/types";
 import { openAppPage } from "../shared/navigation";
 import { storage, subscribeStorageChanges } from "../shared/storage";
+import {
+  IMPORTANCE_LEVELS,
+  IMPORTANCE_META,
+  setImportanceOnActiveTab,
+  togglePendingTaskOnActiveTab,
+} from "../shared/workspace";
 import {
   addEntryToActiveTab,
   addEntryToGroup,
@@ -463,17 +470,89 @@ export function Popup() {
         </div>
 
         {targetScope === "tab" ? (
-          <div
-            style={{
-              fontSize: 11,
-              color: "var(--text-muted)",
-              overflow: "hidden",
-              textOverflow: "ellipsis",
-              whiteSpace: "nowrap",
-            }}
-            title={activeTab?.url}
-          >
-            {activeTab ? activeTab.title : "Active browser tab"}
+          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+            <div
+              style={{
+                fontSize: 11,
+                color: "var(--text-muted)",
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+                whiteSpace: "nowrap",
+              }}
+              title={activeTab?.url}
+            >
+              {activeTab ? activeTab.title : "Active browser tab"}
+            </div>
+            <div style={{ display: "flex", gap: 4, alignItems: "center", flexWrap: "wrap" }}>
+              <button
+                type="button"
+                className="btn-ghost btn-xs"
+                disabled={!isCurrentTabCapturable}
+                onClick={async () => {
+                  if (!activeTab) return;
+                  const res = await togglePendingTaskOnActiveTab(activeTab);
+                  refreshStatus();
+                  setCaptureResult(
+                    res.added
+                      ? "✓ Added to Pending Tasks"
+                      : "Removed from Pending Tasks",
+                  );
+                }}
+                style={{
+                  borderColor: activeTabLocation?.tab.pendingTask
+                    ? "var(--accent)"
+                    : undefined,
+                  color: activeTabLocation?.tab.pendingTask
+                    ? "var(--accent-hover)"
+                    : undefined,
+                }}
+              >
+                {activeTabLocation?.tab.pendingTask ? "Pending ✓" : "+ Task"}
+              </button>
+              <select
+                aria-label="Tab importance level"
+                disabled={!isCurrentTabCapturable}
+                value={
+                  activeTabLocation?.tab.importance
+                    ? String(activeTabLocation.tab.importance)
+                    : ""
+                }
+                onChange={async (e) => {
+                  if (!activeTab) return;
+                  const val = e.target.value;
+                  await setImportanceOnActiveTab(
+                    activeTab,
+                    val ? (Number(val) as ImportanceLevel) : undefined,
+                  );
+                  refreshStatus();
+                  setCaptureResult(
+                    val ? `✓ Importance set to ${val}/5` : "Importance cleared",
+                  );
+                }}
+                style={{ width: "auto", padding: "2px 6px", fontSize: 11 }}
+              >
+                <option value="">Imp: -</option>
+                {IMPORTANCE_LEVELS.map((lvl) => (
+                  <option key={lvl} value={lvl}>
+                    {IMPORTANCE_META[lvl].shortLabel}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                className="btn-ghost btn-xs"
+                onClick={() => openAppPage("#tasks")}
+              >
+                Tasks
+              </button>
+              <button
+                type="button"
+                className="btn-ghost btn-xs"
+                onClick={() => openAppPage("#important")}
+              >
+                Important
+              </button>
+            </div>
           </div>
         ) : tabGroups.length > 0 ? (
           <select

@@ -2,7 +2,9 @@ import { useState, useEffect, useCallback } from "react";
 import type {
   AiProvider,
   CaptureEntryKind,
+  ImportanceLevel,
   ResearchReminder,
+  Session,
   TabGroup,
 } from "../shared/types";
 import { storage, subscribeStorageChanges } from "../shared/storage";
@@ -19,16 +21,31 @@ import {
   toggleGroupEntryResolved,
   toggleTabEntryResolved,
 } from "../shared/capture";
+import {
+  IMPORTANCE_LEVELS,
+  IMPORTANCE_META,
+  collectImportantTabItems,
+  collectPendingTaskItems,
+  formatExpiryRemaining,
+  purgeExpiredResearch,
+  setImportanceOnActiveTab,
+  togglePendingTaskOnActiveTab,
+} from "../shared/workspace";
 import { openAppPage } from "../shared/navigation";
 import { resumeReminder, snoozeReminder, updateReminderStatus } from "../shared/reminders";
 import { CaptureEntriesPanel } from "../components/CaptureEntriesPanel";
 import { IntelligencePanel } from "../components/IntelligencePanel";
 import { RemindersPanel } from "../components/RemindersPanel";
 import { ReminderModal, type ReminderTarget } from "../components/ReminderModal";
+import { TemporaryModal, type TemporaryModalTarget } from "../components/TemporaryModal";
+import {
+  ImportantTabsHub,
+  PendingTasksHub,
+} from "../components/WorkspaceHubPanels";
 import { SettingsModal } from "../components/SettingsModal";
 import type { IntelligenceCitation } from "../shared/intelligence";
 
-type SidePanelTab = "capture" | "ask" | "reminders";
+type SidePanelTab = "capture" | "tasks" | "important" | "ask" | "reminders";
 type CaptureTargetScope = "tab" | "group";
 
 interface ActiveTabSnapshot {
@@ -44,6 +61,7 @@ export function SidePanel() {
   const [activeNav, setActiveNav] = useState<SidePanelTab>("capture");
   const [targetScope, setTargetScope] = useState<CaptureTargetScope>("tab");
   const [tabGroups, setTabGroups] = useState<TabGroup[]>([]);
+  const [sessions, setSessions] = useState<Session[]>([]);
   const [selectedGroupId, setSelectedGroupId] = useState<string>("");
   const [autoCaptureEnabled, setAutoCaptureEnabled] = useState(false);
   const [excludedDomains, setExcludedDomains] = useState<string[]>([]);
@@ -57,11 +75,14 @@ export function SidePanel() {
   const [feedback, setFeedback] = useState<string | null>(null);
   const [reminderTarget, setReminderTarget] = useState<ReminderTarget | null>(null);
   const [reminderDefaultNote, setReminderDefaultNote] = useState("");
+  const [tempTarget, setTempTarget] = useState<TemporaryModalTarget | null>(null);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
 
   const loadStorageData = useCallback(async () => {
+    await purgeExpiredResearch();
     const all = await storage.getAll();
     setTabGroups(all.tabGroups);
+    setSessions(all.sessions);
     setAutoCaptureEnabled(all.autoCaptureEnabled);
     setExcludedDomains(all.excludedDomains);
     setAiProvider(all.aiProvider);
@@ -175,6 +196,14 @@ export function SidePanel() {
   const dueReminders = reminders.filter((r) => r.status === "due");
   const activeReminderCount = reminders.filter(
     (r) => r.status === "due" || r.status === "scheduled",
+  ).length;
+  const activePendingTasksCount = collectPendingTaskItems(
+    tabGroups,
+    sessions,
+  ).filter((i) => !i.pendingTask.done).length;
+  const importantTabsCount = collectImportantTabItems(
+    tabGroups,
+    sessions,
   ).length;
 
   const isCurrentTabCapturable = Boolean(
@@ -420,8 +449,8 @@ export function SidePanel() {
       <nav
         style={{
           display: "grid",
-          gridTemplateColumns: "1fr 1fr 1fr",
-          gap: 6,
+          gridTemplateColumns: "repeat(5, minmax(0, 1fr))",
+          gap: 4,
           background: "var(--bg-secondary)",
           padding: 4,
           borderRadius: "var(--radius)",
@@ -431,7 +460,21 @@ export function SidePanel() {
         {(
           [
             { id: "capture", label: "Capture" },
-            { id: "ask", label: "Ask Brain" },
+            {
+              id: "tasks",
+              label:
+                activePendingTasksCount > 0
+                  ? `Tasks (${activePendingTasksCount})`
+                  : "Tasks",
+            },
+            {
+              id: "important",
+              label:
+                importantTabsCount > 0
+                  ? `Imp (${importantTabsCount})`
+                  : "Imp",
+            },
+            { id: "ask", label: "Ask" },
             {
               id: "reminders",
               label:
@@ -448,12 +491,15 @@ export function SidePanel() {
               type="button"
               onClick={() => setActiveNav(tab.id)}
               style={{
-                padding: "6px 8px",
-                fontSize: 12,
+                padding: "6px 4px",
+                fontSize: 11,
                 fontWeight: 600,
                 borderRadius: "var(--radius-sm)",
                 background: isActive ? "var(--bg-tertiary)" : "transparent",
                 color: isActive ? "var(--text-primary)" : "var(--text-secondary)",
+                whiteSpace: "nowrap",
+                overflow: "hidden",
+                textOverflow: "ellipsis",
               }}
             >
               {tab.label}
@@ -544,11 +590,28 @@ export function SidePanel() {
                   >
                     Active Browser Tab
                   </span>
-                  {activeTabLocation ? (
-                    <span className="badge badge-success">Logged</span>
-                  ) : (
-                    <span className="badge badge-neutral">Not Logged</span>
-                  )}
+                  <div style={{ display: "flex", gap: 4, flexWrap: "wrap", alignItems: "center" }}>
+                    {activeTabLocation ? (
+                      <span className="badge badge-success">Logged</span>
+                    ) : (
+                      <span className="badge badge-neutral">Not Logged</span>
+                    )}
+                    {activeTabLocation?.tab.importance && (
+                      <span
+                        className={`badge ${IMPORTANCE_META[activeTabLocation.tab.importance].badgeClass}`}
+                      >
+                        {IMPORTANCE_META[activeTabLocation.tab.importance].shortLabel}
+                      </span>
+                    )}
+                    {activeTabLocation?.tab.pendingTask && (
+                      <span className="badge badge-accent">Pending</span>
+                    )}
+                    {activeTabLocation?.tab.expiresAt && (
+                      <span className="badge badge-warning">
+                        {formatExpiryRemaining(activeTabLocation.tab.expiresAt)}
+                      </span>
+                    )}
+                  </div>
                 </div>
 
                 {activeTab ? (
@@ -600,7 +663,7 @@ export function SidePanel() {
                   </div>
                 )}
 
-                <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
                   {!activeTabLocation && isCurrentTabCapturable && (
                     <button
                       type="button"
@@ -613,10 +676,91 @@ export function SidePanel() {
                   <button
                     type="button"
                     className="btn-ghost btn-xs"
+                    disabled={!isCurrentTabCapturable}
+                    onClick={async () => {
+                      if (!activeTab) return;
+                      const res = await togglePendingTaskOnActiveTab(activeTab);
+                      await loadStorageData();
+                      showToast(
+                        res.added
+                          ? "Added tab to Pending Tasks."
+                          : "Removed tab from Pending Tasks.",
+                      );
+                    }}
+                    style={{
+                      borderColor: activeTabLocation?.tab.pendingTask
+                        ? "var(--accent)"
+                        : undefined,
+                      color: activeTabLocation?.tab.pendingTask
+                        ? "var(--accent-hover)"
+                        : undefined,
+                    }}
+                  >
+                    {activeTabLocation?.tab.pendingTask ? "Pending" : "+ Task"}
+                  </button>
+                  <select
+                    aria-label="Tab importance level"
+                    disabled={!isCurrentTabCapturable}
+                    value={
+                      activeTabLocation?.tab.importance
+                        ? String(activeTabLocation.tab.importance)
+                        : ""
+                    }
+                    onChange={async (e) => {
+                      if (!activeTab) return;
+                      const val = e.target.value;
+                      await setImportanceOnActiveTab(
+                        activeTab,
+                        val ? (Number(val) as ImportanceLevel) : undefined,
+                      );
+                      await loadStorageData();
+                      showToast(val ? `Marked importance ${val}/5.` : "Cleared importance.");
+                    }}
+                    style={{
+                      width: "auto",
+                      padding: "2px 6px",
+                      fontSize: 11,
+                      borderRadius: "var(--radius)",
+                    }}
+                  >
+                    <option value="">Imp: -</option>
+                    {IMPORTANCE_LEVELS.map((lvl) => (
+                      <option key={lvl} value={lvl}>
+                        {IMPORTANCE_META[lvl].shortLabel}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    className="btn-ghost btn-xs"
+                    disabled={!isCurrentTabCapturable}
+                    onClick={() => {
+                      if (!activeTab) return;
+                      setTempTarget({
+                        kind: "active-tab",
+                        activeTab,
+                        title: activeTab.title,
+                        currentExpiresAt: activeTabLocation?.tab.expiresAt,
+                      });
+                    }}
+                    style={{
+                      borderColor: activeTabLocation?.tab.expiresAt
+                        ? "var(--warning-border)"
+                        : undefined,
+                      color: activeTabLocation?.tab.expiresAt
+                        ? "var(--warning)"
+                        : undefined,
+                    }}
+                  >
+                    Temp
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-ghost btn-xs"
                     onClick={openTabReminderModal}
                     disabled={!isCurrentTabCapturable}
                   >
-                    Schedule Tab Reminder
+                    Remind
                   </button>
                 </div>
               </div>
@@ -721,13 +865,39 @@ export function SidePanel() {
                         </option>
                       ))}
                     </select>
-                    <div style={{ display: "flex", gap: 6 }}>
+                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
                       <button
                         type="button"
                         className="btn-ghost btn-xs"
                         onClick={openGroupReminderModal}
                       >
-                        Schedule Group Reminder
+                        Schedule Reminder
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-ghost btn-xs"
+                        onClick={() => {
+                          if (!selectedGroup) return;
+                          setTempTarget({
+                            kind: "group",
+                            groupId: selectedGroup.id,
+                            title: selectedGroup.title,
+                            tabCount: selectedGroup.tabs.length,
+                            currentExpiresAt: selectedGroup.expiresAt,
+                          });
+                        }}
+                        style={{
+                          borderColor: selectedGroup?.expiresAt
+                            ? "var(--warning-border)"
+                            : undefined,
+                          color: selectedGroup?.expiresAt
+                            ? "var(--warning)"
+                            : undefined,
+                        }}
+                      >
+                        {selectedGroup?.expiresAt
+                          ? `Temp (${formatExpiryRemaining(selectedGroup.expiresAt)})`
+                          : "Temp Timer"}
                       </button>
                     </div>
                   </>
@@ -763,6 +933,34 @@ export function SidePanel() {
             </>
           )}
         </div>
+      )}
+
+      {/* PENDING TASKS TAB */}
+      {activeNav === "tasks" && (
+        <PendingTasksHub
+          compact
+          tabGroups={tabGroups}
+          sessions={sessions}
+          onRefresh={loadStorageData}
+          onOpenSession={(sessionId) => openAppPage(`#session/${sessionId}`)}
+          onScheduleReminder={(target) => {
+            setReminderDefaultNote("");
+            setReminderTarget(target);
+          }}
+          onFeedback={showToast}
+        />
+      )}
+
+      {/* IMPORTANT TABS TAB */}
+      {activeNav === "important" && (
+        <ImportantTabsHub
+          compact
+          tabGroups={tabGroups}
+          sessions={sessions}
+          onRefresh={loadStorageData}
+          onOpenSession={(sessionId) => openAppPage(`#session/${sessionId}`)}
+          onFeedback={showToast}
+        />
       )}
 
       {/* ASK BRAIN TAB */}
@@ -840,6 +1038,20 @@ export function SidePanel() {
         onScheduled={() => {
           void loadStorageData();
           showToast("Reminder scheduled.");
+        }}
+      />
+
+      {/* Temporary Research Timer Modal */}
+      <TemporaryModal
+        target={tempTarget}
+        onClose={() => setTempTarget(null)}
+        onUpdated={(expiresAt) => {
+          void loadStorageData();
+          showToast(
+            expiresAt
+              ? "Temporary research timer set."
+              : "Temporary timer cleared.",
+          );
         }}
       />
 

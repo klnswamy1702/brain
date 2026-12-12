@@ -28,6 +28,11 @@ import {
   upsertAutoCapturedTabInGroups,
 } from "../shared/capture";
 import { REMINDER_ALARM_PREFIX } from "../shared/reminders";
+import {
+  EXPIRY_ALARM_NAME,
+  collectNextExpiryTimestamp,
+  filterExpiredData,
+} from "../shared/workspace";
 
 // Serialize storage writes triggered by rapid tab events.
 let writeQueue: Promise<unknown> = Promise.resolve();
@@ -143,6 +148,41 @@ async function fireReminderNotification(
   }
 }
 
+async function purgeAndSyncExpiryAlarms(): Promise<void> {
+  const now = Date.now();
+  await enqueueWrite(async () => {
+    const [tabGroups, sessions, reminders] = await Promise.all([
+      storage.get("tabGroups"),
+      storage.get("sessions"),
+      storage.get("reminders"),
+    ]);
+
+    const result = filterExpiredData(tabGroups, sessions, reminders, now);
+    if (result.groupsChanged) {
+      await storage.set("tabGroups", result.tabGroups);
+    }
+    if (result.sessionsChanged) {
+      await storage.set("sessions", result.sessions);
+    }
+    if (result.remindersChanged) {
+      await storage.set("reminders", result.reminders);
+    }
+
+    if (!chrome.alarms) return;
+    const nextExpiry = collectNextExpiryTimestamp(
+      result.tabGroups,
+      result.sessions,
+    );
+    if (nextExpiry !== null) {
+      await chrome.alarms.create(EXPIRY_ALARM_NAME, {
+        when: Math.max(nextExpiry, Date.now() + 1000),
+      });
+    } else {
+      await chrome.alarms.clear(EXPIRY_ALARM_NAME);
+    }
+  });
+}
+
 async function syncReminderAlarms(): Promise<void> {
   if (!chrome.alarms) return;
   const reminders = await storage.get("reminders");
@@ -250,11 +290,13 @@ chrome.runtime.onInstalled.addListener(async () => {
   ) {
     await storage.set("geminiModel", "gemini-3.5-flash-lite");
   }
+  await purgeAndSyncExpiryAlarms();
   await syncReminderAlarms();
   await updateExtensionBadge();
 });
 
 chrome.runtime.onStartup.addListener(async () => {
+  await purgeAndSyncExpiryAlarms();
   await syncReminderAlarms();
   await updateExtensionBadge();
 });
@@ -286,9 +328,17 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
   if (changes.reminders) {
     void syncReminderAlarms();
   }
+  if (changes.tabGroups || changes.sessions) {
+    void purgeAndSyncExpiryAlarms();
+  }
 });
 
 chrome.alarms.onAlarm.addListener(async (alarm) => {
+  if (alarm.name === EXPIRY_ALARM_NAME) {
+    await purgeAndSyncExpiryAlarms();
+    await updateExtensionBadge();
+    return;
+  }
   if (!alarm.name.startsWith(REMINDER_ALARM_PREFIX)) return;
   const reminderId = alarm.name.slice(REMINDER_ALARM_PREFIX.length);
   const reminders = await storage.get("reminders");
@@ -399,6 +449,11 @@ async function handleMessage(message: ExtensionMessage): Promise<AnyResponse> {
 
     case "SYNC_REMINDERS": {
       await syncReminderAlarms();
+      return { success: true };
+    }
+
+    case "SYNC_EXPIRY_ALARMS": {
+      await purgeAndSyncExpiryAlarms();
       return { success: true };
     }
 

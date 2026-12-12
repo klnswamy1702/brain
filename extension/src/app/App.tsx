@@ -6,6 +6,7 @@ import type {
   CapturedTab,
   CaptureEntry,
   CaptureEntryKind,
+  ImportanceLevel,
   ResearchReminder,
   TabInfo,
   CaptureResponse,
@@ -23,6 +24,18 @@ import {
   toggleTabEntryResolved,
 } from "../shared/capture";
 import {
+  IMPORTANCE_LEVELS,
+  IMPORTANCE_META,
+  collectImportantTabItems,
+  collectPendingTaskItems,
+  collectTemporaryResearchItems,
+  formatExpiryRemaining,
+  purgeExpiredResearch,
+  setTabImportance,
+  togglePendingTask,
+  type TemporaryResearchItem,
+} from "../shared/workspace";
+import {
   resumeReminder,
   snoozeReminder,
   updateReminderStatus,
@@ -38,12 +51,19 @@ import { CaptureEntriesPanel } from "../components/CaptureEntriesPanel";
 import { IntelligencePanel } from "../components/IntelligencePanel";
 import { RemindersPanel } from "../components/RemindersPanel";
 import { ReminderModal, type ReminderTarget } from "../components/ReminderModal";
+import { TemporaryModal, type TemporaryModalTarget } from "../components/TemporaryModal";
+import {
+  ImportantTabsHub,
+  PendingTasksHub,
+  TemporaryResearchHub,
+} from "../components/WorkspaceHubPanels";
 import { SettingsModal } from "../components/SettingsModal";
 import { EndMyDayModal } from "./EndMyDayModal";
 import { AutoClusterModal } from "./AutoClusterModal";
 import { SessionDetail } from "./SessionDetail";
 
 type View = "home" | "session-detail";
+type HomeTab = "workspace" | "tasks" | "important" | "temporary";
 
 export function App() {
   const [sessions, setSessions] = useState<Session[]>([]);
@@ -54,7 +74,10 @@ export function App() {
 
   // Routing and active session detail
   const [view, setView] = useState<View>("home");
+  const [homeTab, setHomeTab] = useState<HomeTab>("workspace");
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
+  const [tempTarget, setTempTarget] = useState<TemporaryModalTarget | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
   // Session editing
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -97,6 +120,7 @@ export function App() {
   const [autoClusterTabs, setAutoClusterTabs] = useState<(CapturedTab | TabInfo)[]>([]);
 
   const loadData = useCallback(async () => {
+    await purgeExpiredResearch();
     const all = await storage.getAll();
     setSessions(all.sessions);
     setCurrentSessionId(all.currentSessionId);
@@ -109,6 +133,7 @@ export function App() {
     setGeminiApiKey(all.geminiApiKey);
     setGeminiModel(all.geminiModel);
     setReminders(all.reminders);
+    setNowMs(Date.now());
   }, []);
 
   useEffect(() => {
@@ -136,8 +161,21 @@ export function App() {
         } catch {
           // ignore
         }
+      } else if (hash === "#tasks") {
+        setView("home");
+        setHomeTab("tasks");
+        setSelectedSessionId(null);
+      } else if (hash === "#important") {
+        setView("home");
+        setHomeTab("important");
+        setSelectedSessionId(null);
+      } else if (hash === "#temporary") {
+        setView("home");
+        setHomeTab("temporary");
+        setSelectedSessionId(null);
       } else if (hash === "#ask") {
         setView("home");
+        setHomeTab("workspace");
         setSelectedSessionId(null);
         setTimeout(() => {
           askSectionRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -154,7 +192,11 @@ export function App() {
           setSelectedSessionId(id);
           setView("session-detail");
         }
-      } else if (!hash || hash === "#home") {
+      } else if (hash === "#home") {
+        setView("home");
+        setHomeTab("workspace");
+        setSelectedSessionId(null);
+      } else if (!hash) {
         setView("home");
         setSelectedSessionId(null);
       }
@@ -166,6 +208,11 @@ export function App() {
   }, [tabGroups, sessions]);
 
   // ── Navigation helpers ────────────────────────────────────
+
+  const handleSelectHomeTab = (tab: HomeTab) => {
+    setHomeTab(tab);
+    window.location.hash = tab === "workspace" ? "#home" : `#${tab}`;
+  };
 
   const handleOpenSessionDetail = (id: string) => {
     setSelectedSessionId(id);
@@ -541,6 +588,29 @@ export function App() {
     (acc, g) => acc + g.tabs.length,
     0,
   );
+  const pendingTaskItems = collectPendingTaskItems(tabGroups, sessions);
+  const activePendingTasksCount = pendingTaskItems.filter(
+    (i) => !i.pendingTask.done,
+  ).length;
+  const importantTabItems = collectImportantTabItems(tabGroups, sessions);
+  const temporaryItems = collectTemporaryResearchItems(tabGroups, sessions);
+
+  useEffect(() => {
+    if (temporaryItems.length === 0) return;
+    const interval = setInterval(() => {
+      const currentNow = Date.now();
+      setNowMs(currentNow);
+      if (temporaryItems.some((item) => item.expiresAt <= currentNow)) {
+        void purgeExpiredResearch(currentNow).then((res) => {
+          if (res.changed) {
+            void loadData();
+          }
+        });
+      }
+    }, 15_000);
+    return () => clearInterval(interval);
+  }, [temporaryItems, loadData]);
+
   const dueReminders = reminders.filter((r) => r.status === "due");
   const activeRemindersCount = reminders.filter(
     (r) => r.status === "due" || r.status === "scheduled",
@@ -561,6 +631,7 @@ export function App() {
           onBack={handleBackToHome}
           onUpdateSession={handleUpdateSession}
           onDeleteSession={handleDeleteSession}
+          onRefresh={loadData}
         />
       );
     }
@@ -829,7 +900,157 @@ export function App() {
         </div>
       )}
 
-      {/* Intelligence Layer - Ask Brain */}
+      {/* Workspace Section Navigation */}
+      <nav
+        style={{
+          display: "flex",
+          gap: 8,
+          flexWrap: "wrap",
+          marginBottom: 24,
+          padding: 6,
+          background: "var(--bg-secondary)",
+          border: "1px solid var(--border)",
+          borderRadius: "var(--radius)",
+        }}
+      >
+        {(
+          [
+            { id: "workspace", label: "Workspace" },
+            {
+              id: "tasks",
+              label: `Pending Tasks (${activePendingTasksCount})`,
+            },
+            {
+              id: "important",
+              label: `Important Tabs (${importantTabItems.length})`,
+            },
+            {
+              id: "temporary",
+              label: `Temporary (${temporaryItems.length})`,
+            },
+          ] as const
+        ).map((item) => {
+          const active = homeTab === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => handleSelectHomeTab(item.id)}
+              style={{
+                padding: "7px 14px",
+                fontSize: 13,
+                fontWeight: 600,
+                borderRadius: "var(--radius-sm)",
+                background: active ? "var(--accent-subtle)" : "transparent",
+                color: active ? "var(--accent-hover)" : "var(--text-secondary)",
+                border: active
+                  ? "1px solid var(--accent-subtle-border)"
+                  : "1px solid transparent",
+              }}
+            >
+              {item.label}
+            </button>
+          );
+        })}
+      </nav>
+
+      {homeTab === "tasks" ? (
+        <section style={{ marginBottom: 40 }}>
+          <div style={{ marginBottom: 14 }}>
+            <h2 style={{ ...sectionHeadingStyle, marginBottom: 4 }}>
+              Pending Tasks
+            </h2>
+            <p style={{ fontSize: 13, color: "var(--text-muted)" }}>
+              Revisit tabs marked as pending follow-up tasks from any group or session.
+            </p>
+          </div>
+          <PendingTasksHub
+            tabGroups={tabGroups}
+            sessions={sessions}
+            onRefresh={loadData}
+            onOpenSession={handleOpenSessionDetail}
+            onScheduleReminder={(target) => {
+              setReminderDefaultNote("");
+              setReminderTarget(target);
+            }}
+            onFeedback={(msg) => setSaveConfirmation(msg)}
+          />
+        </section>
+      ) : homeTab === "important" ? (
+        <section style={{ marginBottom: 40 }}>
+          <div style={{ marginBottom: 14 }}>
+            <h2 style={{ ...sectionHeadingStyle, marginBottom: 4 }}>
+              Important Tabs
+            </h2>
+            <p style={{ fontSize: 13, color: "var(--text-muted)" }}>
+              Tabs ranked on a 1 (Low) to 5 (Critical) importance scale across your workspace.
+            </p>
+          </div>
+          <ImportantTabsHub
+            tabGroups={tabGroups}
+            sessions={sessions}
+            onRefresh={loadData}
+            onOpenSession={handleOpenSessionDetail}
+            onFeedback={(msg) => setSaveConfirmation(msg)}
+          />
+        </section>
+      ) : homeTab === "temporary" ? (
+        <section style={{ marginBottom: 40 }}>
+          <div style={{ marginBottom: 14 }}>
+            <h2 style={{ ...sectionHeadingStyle, marginBottom: 4 }}>
+              Temporary Research Timers
+            </h2>
+            <p style={{ fontSize: 13, color: "var(--text-muted)" }}>
+              Temporary tabs and groups are deleted automatically when their timer hits zero.
+            </p>
+          </div>
+          <TemporaryResearchHub
+            tabGroups={tabGroups}
+            sessions={sessions}
+            nowMs={nowMs}
+            onRefresh={loadData}
+            onEditTimer={(item: TemporaryResearchItem) => {
+              if (item.target.kind === "group") {
+                setTempTarget({
+                  kind: "group",
+                  groupId: item.target.groupId,
+                  title: item.label,
+                  tabCount: item.tabCount ?? 0,
+                  currentExpiresAt: item.expiresAt,
+                });
+              } else if (item.target.kind === "group-tab") {
+                setTempTarget({
+                  kind: "group-tab",
+                  groupId: item.target.groupId,
+                  url: item.target.url,
+                  title: item.label,
+                  currentExpiresAt: item.expiresAt,
+                });
+              } else if (item.target.kind === "session-group") {
+                setTempTarget({
+                  kind: "session-group",
+                  sessionId: item.target.sessionId,
+                  sessionGroupId: item.target.sessionGroupId,
+                  title: item.label,
+                  tabCount: item.tabCount ?? 0,
+                  currentExpiresAt: item.expiresAt,
+                });
+              } else {
+                setTempTarget({
+                  kind: "session-source",
+                  sessionId: item.target.sessionId,
+                  url: item.target.url,
+                  title: item.label,
+                  currentExpiresAt: item.expiresAt,
+                });
+              }
+            }}
+            onFeedback={(msg) => setSaveConfirmation(msg)}
+          />
+        </section>
+      ) : (
+        <>
+          {/* Intelligence Layer - Ask Brain */}
       <section ref={askSectionRef} style={{ marginBottom: 28 }}>
         <IntelligencePanel
           aiProvider={aiProvider}
@@ -1099,6 +1320,11 @@ export function App() {
                                 Auto-Captured
                               </span>
                             )}
+                            {group.expiresAt && (
+                              <span className="badge badge-warning">
+                                Temp: {formatExpiryRemaining(group.expiresAt, nowMs)}
+                              </span>
+                            )}
                             {groupEntryCounts.decision > 0 && (
                               <span className="badge badge-accent">
                                 {groupEntryCounts.decision} decision{groupEntryCounts.decision === 1 ? "" : "s"}
@@ -1175,6 +1401,29 @@ export function App() {
                         title="Schedule reminder to resume this entire tab group"
                       >
                         Remind
+                      </button>
+                      <button
+                        className="btn-ghost"
+                        onClick={() =>
+                          setTempTarget({
+                            kind: "group",
+                            groupId: group.id,
+                            title: group.title,
+                            tabCount: group.tabs.length,
+                            currentExpiresAt: group.expiresAt,
+                          })
+                        }
+                        style={{
+                          padding: "4px 10px",
+                          fontSize: 11,
+                          borderColor: group.expiresAt
+                            ? "var(--warning-border)"
+                            : undefined,
+                          color: group.expiresAt ? "var(--warning)" : undefined,
+                        }}
+                        title="Mark entire tab group as temporary research with auto-delete timer"
+                      >
+                        {group.expiresAt ? "Temp Timer" : "Temp"}
                       </button>
                       <button
                         className="btn-ghost"
@@ -1332,6 +1581,25 @@ export function App() {
                                   >
                                     {tab.title}
                                   </div>
+                                  {tab.importance && (
+                                    <span
+                                      className={`badge ${IMPORTANCE_META[tab.importance].badgeClass}`}
+                                    >
+                                      {IMPORTANCE_META[tab.importance].shortLabel}
+                                    </span>
+                                  )}
+                                  {tab.pendingTask && (
+                                    <span
+                                      className={`badge ${tab.pendingTask.done ? "badge-success" : "badge-accent"}`}
+                                    >
+                                      {tab.pendingTask.done ? "Task Done" : "Pending Task"}
+                                    </span>
+                                  )}
+                                  {tab.expiresAt && (
+                                    <span className="badge badge-warning">
+                                      Temp: {formatExpiryRemaining(tab.expiresAt, nowMs)}
+                                    </span>
+                                  )}
                                   {tabEntryCounts.decision > 0 && (
                                     <span className="badge badge-accent">
                                       {tabEntryCounts.decision} dec
@@ -1363,8 +1631,100 @@ export function App() {
                                   display: "flex",
                                   gap: 4,
                                   flexShrink: 0,
+                                  alignItems: "center",
                                 }}
                               >
+                                <select
+                                  aria-label="Importance scale"
+                                  value={tab.importance ? String(tab.importance) : ""}
+                                  onChange={async (e) => {
+                                    const val = e.target.value;
+                                    await setTabImportance(
+                                      {
+                                        origin: "group",
+                                        groupId: group.id,
+                                        url: tab.url,
+                                      },
+                                      val
+                                        ? (Number(val) as ImportanceLevel)
+                                        : undefined,
+                                    );
+                                    await loadData();
+                                  }}
+                                  style={{
+                                    width: "auto",
+                                    padding: "2px 6px",
+                                    fontSize: 11,
+                                    borderRadius: "var(--radius)",
+                                  }}
+                                  title="Rate tab importance (1 Low to 5 Critical)"
+                                >
+                                  <option value="">Imp: -</option>
+                                  {IMPORTANCE_LEVELS.map((lvl) => (
+                                    <option key={lvl} value={lvl}>
+                                      {IMPORTANCE_META[lvl].shortLabel}
+                                    </option>
+                                  ))}
+                                </select>
+                                <button
+                                  className="btn-ghost"
+                                  onClick={async () => {
+                                    const added = await togglePendingTask({
+                                      origin: "group",
+                                      groupId: group.id,
+                                      url: tab.url,
+                                    });
+                                    await loadData();
+                                    setSaveConfirmation(
+                                      added
+                                        ? `Added "${tab.title}" to Pending Tasks.`
+                                        : `Removed "${tab.title}" from Pending Tasks.`,
+                                    );
+                                    setTimeout(() => setSaveConfirmation(null), 3000);
+                                  }}
+                                  style={{
+                                    padding: "2px 8px",
+                                    fontSize: 11,
+                                    borderColor: tab.pendingTask
+                                      ? "var(--accent)"
+                                      : undefined,
+                                    color: tab.pendingTask
+                                      ? "var(--accent-hover)"
+                                      : undefined,
+                                  }}
+                                  title={
+                                    tab.pendingTask
+                                      ? "In Pending Tasks (click to remove)"
+                                      : "Add as Pending Task to revisit in one place"
+                                  }
+                                >
+                                  {tab.pendingTask ? "Pending" : "+ Task"}
+                                </button>
+                                <button
+                                  className="btn-ghost"
+                                  onClick={() =>
+                                    setTempTarget({
+                                      kind: "group-tab",
+                                      groupId: group.id,
+                                      url: tab.url,
+                                      title: tab.title,
+                                      currentExpiresAt: tab.expiresAt,
+                                    })
+                                  }
+                                  style={{
+                                    padding: "2px 8px",
+                                    fontSize: 11,
+                                    borderColor: tab.expiresAt
+                                      ? "var(--warning-border)"
+                                      : undefined,
+                                    color: tab.expiresAt
+                                      ? "var(--warning)"
+                                      : undefined,
+                                  }}
+                                  title="Mark tab as temporary research with auto-delete timer"
+                                >
+                                  Temp
+                                </button>
                                 <button
                                   className="btn-ghost"
                                   onClick={() =>
@@ -1821,6 +2181,8 @@ export function App() {
           </div>
         )}
       </section>
+        </>
+      )}
 
       {/* End My Day Modal (Single Session) */}
       <EndMyDayModal
@@ -1857,6 +2219,21 @@ export function App() {
         onScheduled={() => {
           void loadData();
           setSaveConfirmation("Research reminder scheduled.");
+        }}
+      />
+
+      {/* Temporary Research Timer Modal */}
+      <TemporaryModal
+        target={tempTarget}
+        onClose={() => setTempTarget(null)}
+        onUpdated={(expiresAt) => {
+          void loadData();
+          setSaveConfirmation(
+            expiresAt
+              ? "Temporary research timer saved."
+              : "Temporary timer cleared - item kept permanently.",
+          );
+          setTimeout(() => setSaveConfirmation(null), 3000);
         }}
       />
 
